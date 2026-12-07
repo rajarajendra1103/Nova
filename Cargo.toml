@@ -2,6 +2,7 @@
 name = "nova"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Nova (Next-gen Omni Versatile Architecture) programming language compiler and interpreter"
 
 [dependencies]

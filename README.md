@@ -60,7 +60,7 @@ nova lsp                                # Start stdio Language Server Protocol s
 - **Test Runner Showcase**: `nova test examples`
 - **VS Code Extension**: See [`editors/vscode/README.md`](editors/vscode/README.md) for `.nv` TextMate highlighting + zero-dependency `nova lsp` integration.
 
-## Quick Start for AI-Assisted Development
-1. Review the open decisions in [docs/DECISIONS.md](docs/DECISIONS.md) (`ADR-010`–`ADR-017`).
-2. Paste the **Kickoff Prompt** from [docs/PROMPTS.md](docs/PROMPTS.md) into your AI coding session.
-3. Build one task at a time from [TASKS.md](TASKS.md), keeping [docs/MEMORY.md](docs/MEMORY.md) updated after each session.
+## License
+
+Licensed under the [MIT License](LICENSE).
+
