@@ -3307,12 +3307,18 @@ impl<'a, W: Write> Interpreter<'a, W> {
                     Value::Tuple(t) => Ok(Value::B(!t.is_empty())),
                     Value::Set(s) => Ok(Value::B(!s.borrow().is_empty())),
                     Value::Map(m) => Ok(Value::B(!m.borrow().is_empty())),
+                    Value::Instance(inst) => {
+                        if let Some(m) = inst.borrow().class_def.methods.get("bool").cloned() {
+                            self.call_user_fn_values(&m, vec![evaled[0].clone()], span)
+                        } else {
+                            Ok(Value::B(true))
+                        }
+                    }
                     Value::Function(_)
                     | Value::Overloaded(_)
                     | Value::BoundMethod(_)
                     | Value::Class(_)
                     | Value::Interface(_)
-                    | Value::Instance(_)
                     | Value::Task(_)
                     | Value::Channel(_)
                     | Value::MutexObj(_)

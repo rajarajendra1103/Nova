@@ -1,9 +1,13 @@
+pub mod opt;
+pub use opt::{optimize_module, OptStats};
+
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    AugOp, BinaryOp, Decorator, Expr, ExprKind, ImportItem, MatchPattern, Param, Program, Stmt,
-    StmtKind, TypeExpr, UnaryOp,
+    AugOp, BinaryOp, CallArg, Decorator, DestructPattern, EnumVariantDef, Expr, ExprKind,
+    ImportItem, MatchPattern, Param, Program, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
+use crate::diagnostics::Span;
 use crate::runtime::RuntimeErrorKind;
 
 /// Distinct SSA value identifier (each definition creates a new `ValueId`).
@@ -343,6 +347,7 @@ struct Lowerer {
     classes: Vec<NirClassMeta>,
     class_map: HashMap<String, NirClassMeta>,
     current_class: Option<String>,
+    enum_names: Vec<String>,
 }
 
 struct LoopCtx {
@@ -372,6 +377,7 @@ impl Lowerer {
             classes: Vec::new(),
             class_map: HashMap::new(),
             current_class: None,
+            enum_names: Vec::new(),
         }
     }
 
@@ -496,6 +502,14 @@ impl<'a> FnBuilder<'a> {
                     self.env.insert(n.clone(), elem);
                 }
             }
+            StmtKind::DestructAssign {
+                pattern,
+                is_const: _,
+                value,
+            } => {
+                let val = self.lower_expr(value);
+                self.lower_destruct_pattern(val, pattern);
+            }
             StmtKind::IndexAssign {
                 target,
                 index,
@@ -602,64 +616,31 @@ impl<'a> FnBuilder<'a> {
                 let env_before = self.env.clone();
                 let mut incoming_envs = Vec::new();
 
-                for (pat, _guard, _, body) in arms {
-                    match pat {
-                        MatchPattern::Wildcard => {
-                            self.env = env_before.clone();
-                            for s in body {
-                                self.lower_stmt(s);
-                            }
-                            if !self.is_terminated() {
-                                incoming_envs.push((self.current_bb, self.env.clone()));
-                                self.terminate(Terminator::Jump(merge_bb));
-                            }
-                            break;
-                        }
-                        MatchPattern::Int(_)
-                        | MatchPattern::Float(_)
-                        | MatchPattern::Bool(_)
-                        | MatchPattern::Str(_)
-                        | MatchPattern::Null => {
-                            let pat_val = match pat {
-                                MatchPattern::Int(n) => self.emit(NirOp::Const(NirConst::Int(*n))),
-                                MatchPattern::Float(x) => {
-                                    self.emit(NirOp::Const(NirConst::Float(*x)))
-                                }
-                                MatchPattern::Bool(b) => {
-                                    self.emit(NirOp::Const(NirConst::Bool(*b)))
-                                }
-                                MatchPattern::Str(s) => {
-                                    self.emit(NirOp::Const(NirConst::Str(s.clone())))
-                                }
-                                MatchPattern::Null => self.emit(NirOp::Const(NirConst::Null)),
-                                _ => unreachable!(),
-                            };
-                            let cond = self.emit(NirOp::Binary {
-                                op: BinaryOp::Eq,
-                                left: subj,
-                                right: pat_val,
-                            });
-                            let then_bb = self.new_block();
-                            let next_bb = self.new_block();
+                for (pat, guard, _, body) in arms {
+                    let fail_bb = self.new_block();
+                    self.env = env_before.clone();
+                    self.lower_match_pattern(subj, pat, fail_bb);
+                    if !self.is_terminated() {
+                        if let Some(g_expr) = guard {
+                            let g_val = self.lower_expr(g_expr);
+                            let body_bb = self.new_block();
                             self.terminate(Terminator::CondBranch {
-                                cond,
-                                then_bb,
-                                else_bb: next_bb,
+                                cond: g_val,
+                                then_bb: body_bb,
+                                else_bb: fail_bb,
                             });
-                            self.switch_to(then_bb);
-                            self.env = env_before.clone();
-                            for s in body {
-                                self.lower_stmt(s);
-                            }
-                            if !self.is_terminated() {
-                                incoming_envs.push((self.current_bb, self.env.clone()));
-                                self.terminate(Terminator::Jump(merge_bb));
-                            }
-                            self.switch_to(next_bb);
-                            self.env = env_before.clone();
+                            self.switch_to(body_bb);
                         }
-                        _ => {}
+                        for s in body {
+                            self.lower_stmt(s);
+                        }
+                        if !self.is_terminated() {
+                            incoming_envs.push((self.current_bb, self.env.clone()));
+                            self.terminate(Terminator::Jump(merge_bb));
+                        }
                     }
+                    self.switch_to(fail_bb);
+                    self.env = env_before.clone();
                 }
                 if !self.is_terminated() {
                     incoming_envs.push((self.current_bb, self.env.clone()));
@@ -736,7 +717,7 @@ impl<'a> FnBuilder<'a> {
             }
             StmtKind::For {
                 var,
-                var_pattern: _,
+                var_pattern,
                 iter,
                 filter,
                 body,
@@ -922,6 +903,9 @@ impl<'a> FnBuilder<'a> {
                         index: idx_phi,
                     });
                     self.env.insert(var.clone(), elem);
+                    if let Some(ref pat) = var_pattern {
+                        self.lower_destruct_pattern(elem, pat);
+                    }
                     let mut pre_step_incoming = Vec::new();
                     if let Some(f_expr) = filter {
                         let keep = self.lower_expr(f_expr);
@@ -1149,6 +1133,14 @@ impl<'a> FnBuilder<'a> {
                         value: av,
                     });
                 }
+            }
+            StmtKind::EnumDecl {
+                name,
+                variants,
+                methods,
+                ..
+            } => {
+                self.lower_enum_decl(name, variants, methods);
             }
             StmtKind::Try {
                 body,
@@ -1540,7 +1532,9 @@ impl<'a> FnBuilder<'a> {
                             });
                         }
                         _ => {
-                            if self.lowerer.class_map.contains_key(n) {
+                            if self.lowerer.class_map.contains_key(n)
+                                || self.lowerer.current_class.as_deref() == Some(n.as_str())
+                            {
                                 return self.emit(NirOp::NewInstance {
                                     class_name: n.clone(),
                                     args: arg_vs,
@@ -1617,6 +1611,10 @@ impl<'a> FnBuilder<'a> {
     fn lookup_or_global(&mut self, name: &str) -> ValueId {
         if let Some(&v) = self.env.get(name) {
             v
+        } else if self.lowerer.class_map.contains_key(name)
+            || self.lowerer.current_class.as_deref() == Some(name)
+        {
+            self.emit(NirOp::ClassRef(name.to_string()))
         } else {
             let v = self.emit(NirOp::LoadGlobal(name.to_string()));
             self.env.insert(name.to_string(), v);
@@ -1625,8 +1623,17 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn insert_phis(&mut self, incoming_envs: &[(BlockId, HashMap<String, ValueId>)]) {
-        let keys: Vec<String> = self.env.keys().cloned().collect();
-        for name in keys {
+        let mut keys: HashSet<String> = self.env.keys().cloned().collect();
+        if let Some((_, first_map)) = incoming_envs.first() {
+            for k in first_map.keys() {
+                if incoming_envs.iter().all(|(_, m)| m.contains_key(k)) {
+                    keys.insert(k.clone());
+                }
+            }
+        }
+        let mut sorted_keys: Vec<String> = keys.into_iter().collect();
+        sorted_keys.sort();
+        for name in sorted_keys {
             let mut pairs = Vec::new();
             let mut all_same = true;
             let mut first: Option<ValueId> = None;
@@ -1650,6 +1657,962 @@ impl<'a> FnBuilder<'a> {
             }
         }
     }
+
+    fn lower_destruct_pattern(&mut self, val: ValueId, pat: &DestructPattern) {
+        match pat {
+            DestructPattern::Ident(name) => {
+                self.env.insert(name.clone(), val);
+            }
+            DestructPattern::Rest(Some(name)) => {
+                self.env.insert(name.clone(), val);
+            }
+            DestructPattern::Rest(None) => {}
+            DestructPattern::Tuple(elems) | DestructPattern::List(elems) => {
+                let rest_pos = elems
+                    .iter()
+                    .position(|e| matches!(e, DestructPattern::Rest(_)));
+                match rest_pos {
+                    None => {
+                        for (i, sub) in elems.iter().enumerate() {
+                            let idx_v = self.emit(NirOp::Const(NirConst::Int(i as i64)));
+                            let item = self.emit(NirOp::Index {
+                                target: val,
+                                index: idx_v,
+                            });
+                            self.lower_destruct_pattern(item, sub);
+                        }
+                    }
+                    Some(rp) => {
+                        for (i, sub) in elems.iter().take(rp).enumerate() {
+                            let idx_v = self.emit(NirOp::Const(NirConst::Int(i as i64)));
+                            let item = self.emit(NirOp::Index {
+                                target: val,
+                                index: idx_v,
+                            });
+                            self.lower_destruct_pattern(item, sub);
+                        }
+                        let len_val = self.emit(NirOp::Call {
+                            callee: "len".to_string(),
+                            args: vec![val],
+                        });
+                        let tail_count = elems.len() - 1 - rp;
+                        if let DestructPattern::Rest(Some(rname)) = &elems[rp] {
+                            let start_v = self.emit(NirOp::Const(NirConst::Int(rp as i64)));
+                            let stop_opt = if tail_count == 0 {
+                                None
+                            } else {
+                                let tc = self.emit(NirOp::Const(NirConst::Int(tail_count as i64)));
+                                Some(self.emit(NirOp::Binary {
+                                    op: BinaryOp::Sub,
+                                    left: len_val,
+                                    right: tc,
+                                }))
+                            };
+                            let sliced = self.emit(NirOp::Slice {
+                                target: val,
+                                start: Some(start_v),
+                                stop: stop_opt,
+                                step: None,
+                            });
+                            self.env.insert(rname.clone(), sliced);
+                        }
+                        for (offset_idx, sub) in elems.iter().skip(rp + 1).enumerate() {
+                            let back = (tail_count - offset_idx) as i64;
+                            let back_v = self.emit(NirOp::Const(NirConst::Int(back)));
+                            let idx_v = self.emit(NirOp::Binary {
+                                op: BinaryOp::Sub,
+                                left: len_val,
+                                right: back_v,
+                            });
+                            let item = self.emit(NirOp::Index {
+                                target: val,
+                                index: idx_v,
+                            });
+                            self.lower_destruct_pattern(item, sub);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_cond_guard(&mut self, cond: ValueId, fail_bb: BlockId) {
+        let ok_bb = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond,
+            then_bb: ok_bb,
+            else_bb: fail_bb,
+        });
+        self.switch_to(ok_bb);
+    }
+
+    fn lower_match_pattern(&mut self, subj: ValueId, pat: &MatchPattern, fail_bb: BlockId) {
+        if self.is_terminated() {
+            return;
+        }
+        match pat {
+            MatchPattern::Wildcard => {}
+            MatchPattern::Binding(name) => {
+                self.env.insert(name.clone(), subj);
+            }
+            MatchPattern::Int(_)
+            | MatchPattern::Float(_)
+            | MatchPattern::Bool(_)
+            | MatchPattern::Str(_)
+            | MatchPattern::Null => {
+                let pat_val = match pat {
+                    MatchPattern::Int(n) => self.emit(NirOp::Const(NirConst::Int(*n))),
+                    MatchPattern::Float(x) => self.emit(NirOp::Const(NirConst::Float(*x))),
+                    MatchPattern::Bool(b) => self.emit(NirOp::Const(NirConst::Bool(*b))),
+                    MatchPattern::Str(s) => self.emit(NirOp::Const(NirConst::Str(s.clone()))),
+                    MatchPattern::Null => self.emit(NirOp::Const(NirConst::Null)),
+                    _ => unreachable!(),
+                };
+                let eq = self.emit(NirOp::Binary {
+                    op: BinaryOp::Eq,
+                    left: subj,
+                    right: pat_val,
+                });
+                self.emit_cond_guard(eq, fail_bb);
+            }
+            MatchPattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let ty_s = self.emit(NirOp::Call {
+                    callee: "type".to_string(),
+                    args: vec![subj],
+                });
+                let ig_s = self.emit(NirOp::Const(NirConst::Str("ig".to_string())));
+                let is_ig = self.emit(NirOp::Binary {
+                    op: BinaryOp::Eq,
+                    left: ty_s,
+                    right: ig_s,
+                });
+                self.emit_cond_guard(is_ig, fail_bb);
+                let lo = self.emit(NirOp::Const(NirConst::Int(*start)));
+                let hi = self.emit(NirOp::Const(NirConst::Int(*end)));
+                let ge_lo = self.emit(NirOp::Binary {
+                    op: BinaryOp::GtEq,
+                    left: subj,
+                    right: lo,
+                });
+                self.emit_cond_guard(ge_lo, fail_bb);
+                let cmp_hi = self.emit(NirOp::Binary {
+                    op: if *inclusive {
+                        BinaryOp::LtEq
+                    } else {
+                        BinaryOp::Lt
+                    },
+                    left: subj,
+                    right: hi,
+                });
+                self.emit_cond_guard(cmp_hi, fail_bb);
+            }
+            MatchPattern::Or(alts) => {
+                let saved = self.env.clone();
+                let ok_bb = self.new_block();
+                let mut or_incoming = Vec::new();
+                for alt in alts {
+                    self.env = saved.clone();
+                    let next_alt_bb = self.new_block();
+                    self.lower_match_pattern(subj, alt, next_alt_bb);
+                    if !self.is_terminated() {
+                        or_incoming.push((self.current_bb, self.env.clone()));
+                        self.terminate(Terminator::Jump(ok_bb));
+                    }
+                    self.switch_to(next_alt_bb);
+                }
+                self.terminate(Terminator::Jump(fail_bb));
+                self.switch_to(ok_bb);
+                self.env = saved;
+                if !or_incoming.is_empty() {
+                    self.insert_phis(&or_incoming);
+                }
+            }
+            MatchPattern::Tuple(elems) | MatchPattern::List(elems) => {
+                let expected_kind = if matches!(pat, MatchPattern::Tuple(_)) {
+                    "tuple"
+                } else {
+                    "list"
+                };
+                let ty_s = self.emit(NirOp::Call {
+                    callee: "type".to_string(),
+                    args: vec![subj],
+                });
+                let exp_s = self.emit(NirOp::Const(NirConst::Str(expected_kind.to_string())));
+                let is_seq = self.emit(NirOp::Binary {
+                    op: BinaryOp::Eq,
+                    left: ty_s,
+                    right: exp_s,
+                });
+                self.emit_cond_guard(is_seq, fail_bb);
+
+                let len_val = self.emit(NirOp::Call {
+                    callee: "len".to_string(),
+                    args: vec![subj],
+                });
+                let rest_pos = elems
+                    .iter()
+                    .position(|e| matches!(e, MatchPattern::Rest(_)));
+                match rest_pos {
+                    None => {
+                        let exp_len = self.emit(NirOp::Const(NirConst::Int(elems.len() as i64)));
+                        let len_ok = self.emit(NirOp::Binary {
+                            op: BinaryOp::Eq,
+                            left: len_val,
+                            right: exp_len,
+                        });
+                        self.emit_cond_guard(len_ok, fail_bb);
+                        for (i, sub) in elems.iter().enumerate() {
+                            let idx_v = self.emit(NirOp::Const(NirConst::Int(i as i64)));
+                            let item = self.emit(NirOp::Index {
+                                target: subj,
+                                index: idx_v,
+                            });
+                            self.lower_match_pattern(item, sub, fail_bb);
+                        }
+                    }
+                    Some(rp) => {
+                        let min_len = elems.len() - 1;
+                        let tail_count = elems.len() - 1 - rp;
+                        let min_v = self.emit(NirOp::Const(NirConst::Int(min_len as i64)));
+                        let len_ok = self.emit(NirOp::Binary {
+                            op: BinaryOp::GtEq,
+                            left: len_val,
+                            right: min_v,
+                        });
+                        self.emit_cond_guard(len_ok, fail_bb);
+                        for (i, sub) in elems.iter().take(rp).enumerate() {
+                            let idx_v = self.emit(NirOp::Const(NirConst::Int(i as i64)));
+                            let item = self.emit(NirOp::Index {
+                                target: subj,
+                                index: idx_v,
+                            });
+                            self.lower_match_pattern(item, sub, fail_bb);
+                        }
+                        if let MatchPattern::Rest(Some(rname)) = &elems[rp] {
+                            let start_v = self.emit(NirOp::Const(NirConst::Int(rp as i64)));
+                            let stop_opt = if tail_count == 0 {
+                                None
+                            } else {
+                                let tc = self.emit(NirOp::Const(NirConst::Int(tail_count as i64)));
+                                Some(self.emit(NirOp::Binary {
+                                    op: BinaryOp::Sub,
+                                    left: len_val,
+                                    right: tc,
+                                }))
+                            };
+                            let sliced = self.emit(NirOp::Slice {
+                                target: subj,
+                                start: Some(start_v),
+                                stop: stop_opt,
+                                step: None,
+                            });
+                            self.env.insert(rname.clone(), sliced);
+                        }
+                        for (offset_idx, sub) in elems.iter().skip(rp + 1).enumerate() {
+                            let back = (tail_count - offset_idx) as i64;
+                            let back_v = self.emit(NirOp::Const(NirConst::Int(back)));
+                            let idx_v = self.emit(NirOp::Binary {
+                                op: BinaryOp::Sub,
+                                left: len_val,
+                                right: back_v,
+                            });
+                            let item = self.emit(NirOp::Index {
+                                target: subj,
+                                index: idx_v,
+                            });
+                            self.lower_match_pattern(item, sub, fail_bb);
+                        }
+                    }
+                }
+            }
+            MatchPattern::Rest(Some(n)) => {
+                self.env.insert(n.clone(), subj);
+            }
+            MatchPattern::Rest(None) => {}
+            MatchPattern::TypePattern { binding, ty } => {
+                let cond = match ty {
+                    TypeExpr::Custom(cname) => {
+                        let cls = self.emit(NirOp::ClassRef(cname.clone()));
+                        self.emit(NirOp::Call {
+                            callee: "isinstance".to_string(),
+                            args: vec![subj, cls],
+                        })
+                    }
+                    other => {
+                        let ty_name = match other {
+                            TypeExpr::Ig => "ig".to_string(),
+                            TypeExpr::F => "f".to_string(),
+                            TypeExpr::B => "b".to_string(),
+                            TypeExpr::S => "s".to_string(),
+                            TypeExpr::C => "c".to_string(),
+                            TypeExpr::Big => "big".to_string(),
+                            TypeExpr::Cx => "cx".to_string(),
+                            TypeExpr::List(_) => "list".to_string(),
+                            TypeExpr::Tuple(_) => "tuple".to_string(),
+                            TypeExpr::Set(_) => "set".to_string(),
+                            TypeExpr::Map(_, _) => "map".to_string(),
+                            _ => other.to_string(),
+                        };
+                        let actual = self.emit(NirOp::Call {
+                            callee: "type".to_string(),
+                            args: vec![subj],
+                        });
+                        let exp = self.emit(NirOp::Const(NirConst::Str(ty_name)));
+                        self.emit(NirOp::Binary {
+                            op: BinaryOp::Eq,
+                            left: actual,
+                            right: exp,
+                        })
+                    }
+                };
+                self.emit_cond_guard(cond, fail_bb);
+                if let Some(bname) = binding {
+                    self.env.insert(bname.clone(), subj);
+                }
+            }
+            MatchPattern::Enum {
+                enum_name,
+                variant,
+                args,
+            } => {
+                let candidate_enums: Vec<String> = match enum_name {
+                    Some(en) => vec![en.clone()],
+                    None => self.lowerer.enum_names.clone(),
+                };
+                if candidate_enums.is_empty() {
+                    self.terminate(Terminator::Jump(fail_bb));
+                    return;
+                }
+                let mut any_enum: Option<ValueId> = None;
+                for en in &candidate_enums {
+                    let cls = self.emit(NirOp::ClassRef(en.clone()));
+                    let is_e = self.emit(NirOp::Call {
+                        callee: "isinstance".to_string(),
+                        args: vec![subj, cls],
+                    });
+                    any_enum = Some(match any_enum {
+                        None => is_e,
+                        Some(prev) => self.emit(NirOp::Binary {
+                            op: BinaryOp::Or,
+                            left: prev,
+                            right: is_e,
+                        }),
+                    });
+                }
+                if let Some(cond) = any_enum {
+                    self.emit_cond_guard(cond, fail_bb);
+                }
+                let vname_actual = self.emit(NirOp::FieldAccess {
+                    target: subj,
+                    field: "name".to_string(),
+                });
+                let vname_exp = self.emit(NirOp::Const(NirConst::Str(variant.clone())));
+                let same_var = self.emit(NirOp::Binary {
+                    op: BinaryOp::Eq,
+                    left: vname_actual,
+                    right: vname_exp,
+                });
+                self.emit_cond_guard(same_var, fail_bb);
+
+                let arity_actual = self.emit(NirOp::FieldAccess {
+                    target: subj,
+                    field: "__arity".to_string(),
+                });
+                let arity_exp = self.emit(NirOp::Const(NirConst::Int(args.len() as i64)));
+                let same_arity = self.emit(NirOp::Binary {
+                    op: BinaryOp::Eq,
+                    left: arity_actual,
+                    right: arity_exp,
+                });
+                self.emit_cond_guard(same_arity, fail_bb);
+
+                for (i, arg_pat) in args.iter().enumerate() {
+                    let pv = self.emit(NirOp::FieldAccess {
+                        target: subj,
+                        field: format!("__p{}", i),
+                    });
+                    self.lower_match_pattern(pv, arg_pat, fail_bb);
+                }
+            }
+        }
+    }
+
+    fn lower_enum_decl(&mut self, name: &str, variants: &[EnumVariantDef], user_methods: &[Stmt]) {
+        self.lowerer.enum_names.push(name.to_string());
+        let mut method_map = HashMap::new();
+        let mut static_methods = HashSet::new();
+        let max_arity = variants.iter().map(|v| v.fields.len()).max().unwrap_or(0);
+
+        let initial_meta = NirClassMeta {
+            name: name.to_string(),
+            parent: None,
+            hierarchy: vec![name.to_string()],
+            interfaces: Vec::new(),
+            is_abstract: false,
+            is_frozen: false,
+            base_error_kind: None,
+            methods: HashMap::new(),
+            static_methods: HashSet::new(),
+            class_methods: HashSet::new(),
+            properties: HashMap::new(),
+        };
+        self.lowerer
+            .class_map
+            .insert(name.to_string(), initial_meta);
+
+        // Lower user methods declared on the enum
+        let mut has_str = false;
+        let mut has_repr = false;
+        let mut has_eq = false;
+        let prev_cls = self.lowerer.current_class.take();
+        self.lowerer.current_class = Some(name.to_string());
+        for m in user_methods {
+            if let StmtKind::FnDecl {
+                name: mname,
+                params,
+                return_type,
+                body,
+                decorators,
+                ..
+            } = &m.kind
+            {
+                if mname == "str" {
+                    has_str = true;
+                } else if mname == "repr" {
+                    has_repr = true;
+                } else if mname == "eq" {
+                    has_eq = true;
+                }
+                let full = format!("{}.{}", name, mname);
+                let f = self
+                    .lowerer
+                    .lower_function(&full, params, return_type.clone(), body);
+                self.lowerer.extra_functions.push(f);
+                if decorators.contains(&Decorator::StaticMethod) {
+                    static_methods.insert(mname.clone());
+                }
+                method_map.insert(mname.clone(), full);
+            }
+        }
+        self.lowerer.current_class = prev_cls;
+
+        // Synthesize @staticmethod constructors for payload variants
+        for (ord, v) in variants.iter().enumerate() {
+            if !v.fields.is_empty() {
+                let mut ctor_params = Vec::with_capacity(v.fields.len());
+                for i in 0..v.fields.len() {
+                    ctor_params.push(Param {
+                        name: format!("__arg{}", i),
+                        type_ann: None,
+                        default: None,
+                        span: Span::default(),
+                    });
+                }
+                let mut ctor_stmts = vec![
+                    syn_assign(
+                        "__inst",
+                        Expr::new(
+                            ExprKind::Call {
+                                callee: Box::new(syn_ident(name)),
+                                args: Vec::new(),
+                            },
+                            Span::default(),
+                        ),
+                    ),
+                    syn_field_set("__inst", "__enum_name", syn_str(name)),
+                    syn_field_set("__inst", "name", syn_str(&v.name)),
+                    syn_field_set("__inst", "tag", syn_str(&v.name)),
+                    syn_field_set("__inst", "ordinal", syn_ig(ord as i64)),
+                    syn_field_set("__inst", "value", syn_ig(ord as i64)),
+                    syn_field_set("__inst", "__arity", syn_ig(v.fields.len() as i64)),
+                ];
+                for (i, (fname_opt, _)) in v.fields.iter().enumerate() {
+                    let arg_ref = syn_ident(&format!("__arg{}", i));
+                    ctor_stmts.push(syn_field_set(
+                        "__inst",
+                        &format!("__p{}", i),
+                        arg_ref.clone(),
+                    ));
+                    if let Some(fname) = fname_opt {
+                        ctor_stmts.push(syn_field_set("__inst", fname, arg_ref));
+                    }
+                }
+                ctor_stmts.push(Stmt::new(
+                    StmtKind::Return {
+                        values: vec![syn_ident("__inst")],
+                    },
+                    Span::default(),
+                ));
+                let full = format!("{}.{}", name, v.name);
+                let f = self
+                    .lowerer
+                    .lower_function(&full, &ctor_params, None, &ctor_stmts);
+                self.lowerer.extra_functions.push(f);
+                static_methods.insert(v.name.clone());
+                method_map.insert(v.name.clone(), full);
+            }
+        }
+
+        // Synthesize `str` / `repr` / `eq` / `names` / `values` / `from_name` / `from_value`
+        if !has_str {
+            let full = format!("{}.str", name);
+            let mut stmts = vec![syn_assign(
+                "__out",
+                syn_bin(
+                    BinaryOp::Add,
+                    syn_str(&format!("{}.", name)),
+                    syn_field("self", "name"),
+                ),
+            )];
+            if max_arity > 0 {
+                let mut inner_stmts = vec![
+                    syn_assign(
+                        "__out",
+                        syn_bin(BinaryOp::Add, syn_ident("__out"), syn_str("(")),
+                    ),
+                    syn_assign(
+                        "__out",
+                        syn_bin(
+                            BinaryOp::Add,
+                            syn_ident("__out"),
+                            syn_call("str", vec![syn_field("self", "__p0")]),
+                        ),
+                    ),
+                ];
+                for k in 1..max_arity {
+                    let p_expr = syn_field("self", &format!("__p{}", k));
+                    let add_comma = syn_assign(
+                        "__out",
+                        syn_bin(
+                            BinaryOp::Add,
+                            syn_ident("__out"),
+                            syn_bin(BinaryOp::Add, syn_str(", "), syn_call("str", vec![p_expr])),
+                        ),
+                    );
+                    inner_stmts.push(Stmt::new(
+                        StmtKind::If {
+                            branches: vec![(
+                                syn_bin(
+                                    BinaryOp::Gt,
+                                    syn_field("self", "__arity"),
+                                    syn_ig(k as i64),
+                                ),
+                                vec![add_comma],
+                            )],
+                            else_body: None,
+                        },
+                        Span::default(),
+                    ));
+                }
+                inner_stmts.push(syn_assign(
+                    "__out",
+                    syn_bin(BinaryOp::Add, syn_ident("__out"), syn_str(")")),
+                ));
+                stmts.push(Stmt::new(
+                    StmtKind::If {
+                        branches: vec![(
+                            syn_bin(BinaryOp::Gt, syn_field("self", "__arity"), syn_ig(0)),
+                            inner_stmts,
+                        )],
+                        else_body: None,
+                    },
+                    Span::default(),
+                ));
+            }
+            stmts.push(Stmt::new(
+                StmtKind::Return {
+                    values: vec![syn_ident("__out")],
+                },
+                Span::default(),
+            ));
+            let self_p = Param {
+                name: "self".to_string(),
+                type_ann: None,
+                default: None,
+                span: Span::default(),
+            };
+            let f = self.lowerer.lower_function(&full, &[self_p], None, &stmts);
+            self.lowerer.extra_functions.push(f);
+            method_map.insert("str".to_string(), full.clone());
+            if !has_repr {
+                method_map.insert("repr".to_string(), full);
+            }
+        }
+        if !has_eq {
+            let full = format!("{}.eq", name);
+            let mut stmts = vec![
+                Stmt::new(
+                    StmtKind::If {
+                        branches: vec![(
+                            Expr::new(
+                                ExprKind::Unary {
+                                    op: UnaryOp::Not,
+                                    expr: Box::new(syn_call(
+                                        "isinstance",
+                                        vec![syn_ident("other"), syn_ident(name)],
+                                    )),
+                                },
+                                Span::default(),
+                            ),
+                            vec![Stmt::new(
+                                StmtKind::Return {
+                                    values: vec![syn_bool(false)],
+                                },
+                                Span::default(),
+                            )],
+                        )],
+                        else_body: None,
+                    },
+                    Span::default(),
+                ),
+                Stmt::new(
+                    StmtKind::If {
+                        branches: vec![(
+                            syn_bin(
+                                BinaryOp::NotEq,
+                                syn_field("self", "ordinal"),
+                                syn_field("other", "ordinal"),
+                            ),
+                            vec![Stmt::new(
+                                StmtKind::Return {
+                                    values: vec![syn_bool(false)],
+                                },
+                                Span::default(),
+                            )],
+                        )],
+                        else_body: None,
+                    },
+                    Span::default(),
+                ),
+            ];
+            for k in 0..max_arity {
+                let p_name = format!("__p{}", k);
+                let arity_cond =
+                    syn_bin(BinaryOp::Gt, syn_field("self", "__arity"), syn_ig(k as i64));
+                let val_cond = syn_bin(
+                    BinaryOp::NotEq,
+                    syn_field("self", &p_name),
+                    syn_field("other", &p_name),
+                );
+                let inner_if = Stmt::new(
+                    StmtKind::If {
+                        branches: vec![(
+                            val_cond,
+                            vec![Stmt::new(
+                                StmtKind::Return {
+                                    values: vec![syn_bool(false)],
+                                },
+                                Span::default(),
+                            )],
+                        )],
+                        else_body: None,
+                    },
+                    Span::default(),
+                );
+                stmts.push(Stmt::new(
+                    StmtKind::If {
+                        branches: vec![(arity_cond, vec![inner_if])],
+                        else_body: None,
+                    },
+                    Span::default(),
+                ));
+            }
+            stmts.push(Stmt::new(
+                StmtKind::Return {
+                    values: vec![syn_bool(true)],
+                },
+                Span::default(),
+            ));
+            let eq_params = vec![
+                Param {
+                    name: "self".to_string(),
+                    type_ann: None,
+                    default: None,
+                    span: Span::default(),
+                },
+                Param {
+                    name: "other".to_string(),
+                    type_ann: None,
+                    default: None,
+                    span: Span::default(),
+                },
+            ];
+            let f = self.lowerer.lower_function(&full, &eq_params, None, &stmts);
+            self.lowerer.extra_functions.push(f);
+            method_map.insert("eq".to_string(), full);
+        }
+
+        // Static reflection: names(), values(), from_name(), from_value()
+        let names_list = Expr::new(
+            ExprKind::List(variants.iter().map(|v| syn_str(&v.name)).collect()),
+            Span::default(),
+        );
+        let names_fn = format!("{}.names", name);
+        let nf = self.lowerer.lower_function(
+            &names_fn,
+            &[],
+            None,
+            &[Stmt::new(
+                StmtKind::Return {
+                    values: vec![names_list],
+                },
+                Span::default(),
+            )],
+        );
+        self.lowerer.extra_functions.push(nf);
+        static_methods.insert("names".to_string());
+        method_map.insert("names".to_string(), names_fn);
+
+        let unit_vars: Vec<&EnumVariantDef> =
+            variants.iter().filter(|v| v.fields.is_empty()).collect();
+        let values_list = Expr::new(
+            ExprKind::List(unit_vars.iter().map(|v| syn_field(name, &v.name)).collect()),
+            Span::default(),
+        );
+        let values_fn = format!("{}.values", name);
+        let vf = self.lowerer.lower_function(
+            &values_fn,
+            &[],
+            None,
+            &[Stmt::new(
+                StmtKind::Return {
+                    values: vec![values_list],
+                },
+                Span::default(),
+            )],
+        );
+        self.lowerer.extra_functions.push(vf);
+        static_methods.insert("values".to_string());
+        method_map.insert("values".to_string(), values_fn);
+
+        // from_name(target_name)
+        let mut fn_stmts = Vec::new();
+        for v in &unit_vars {
+            fn_stmts.push(Stmt::new(
+                StmtKind::If {
+                    branches: vec![(
+                        syn_bin(BinaryOp::Eq, syn_ident("target_name"), syn_str(&v.name)),
+                        vec![Stmt::new(
+                            StmtKind::Return {
+                                values: vec![syn_field(name, &v.name)],
+                            },
+                            Span::default(),
+                        )],
+                    )],
+                    else_body: None,
+                },
+                Span::default(),
+            ));
+        }
+        fn_stmts.push(Stmt::new(
+            StmtKind::Throw {
+                expr: Some(syn_call(
+                    "ValueError",
+                    vec![syn_str("unknown enum variant name")],
+                )),
+            },
+            Span::default(),
+        ));
+        let from_name_fn = format!("{}.from_name", name);
+        let fn_p = Param {
+            name: "target_name".to_string(),
+            type_ann: None,
+            default: None,
+            span: Span::default(),
+        };
+        let f_fn = self
+            .lowerer
+            .lower_function(&from_name_fn, &[fn_p], None, &fn_stmts);
+        self.lowerer.extra_functions.push(f_fn);
+        static_methods.insert("from_name".to_string());
+        method_map.insert("from_name".to_string(), from_name_fn);
+
+        // from_value(target_val)
+        let mut fv_stmts = Vec::new();
+        for v in &unit_vars {
+            let field_val = Expr::new(
+                ExprKind::FieldAccess {
+                    target: Box::new(syn_field(name, &v.name)),
+                    field: "value".to_string(),
+                },
+                Span::default(),
+            );
+            fv_stmts.push(Stmt::new(
+                StmtKind::If {
+                    branches: vec![(
+                        syn_bin(BinaryOp::Eq, field_val, syn_ident("target_val")),
+                        vec![Stmt::new(
+                            StmtKind::Return {
+                                values: vec![syn_field(name, &v.name)],
+                            },
+                            Span::default(),
+                        )],
+                    )],
+                    else_body: None,
+                },
+                Span::default(),
+            ));
+        }
+        fv_stmts.push(Stmt::new(
+            StmtKind::Throw {
+                expr: Some(syn_call(
+                    "ValueError",
+                    vec![syn_str("no enum variant with value")],
+                )),
+            },
+            Span::default(),
+        ));
+        let from_val_fn = format!("{}.from_value", name);
+        let fv_p = Param {
+            name: "target_val".to_string(),
+            type_ann: None,
+            default: None,
+            span: Span::default(),
+        };
+        let f_fv = self
+            .lowerer
+            .lower_function(&from_val_fn, &[fv_p], None, &fv_stmts);
+        self.lowerer.extra_functions.push(f_fv);
+        static_methods.insert("from_value".to_string());
+        method_map.insert("from_value".to_string(), from_val_fn);
+
+        let final_meta = NirClassMeta {
+            name: name.to_string(),
+            parent: None,
+            hierarchy: vec![name.to_string()],
+            interfaces: Vec::new(),
+            is_abstract: false,
+            is_frozen: false,
+            base_error_kind: None,
+            methods: method_map,
+            static_methods,
+            class_methods: HashSet::new(),
+            properties: HashMap::new(),
+        };
+        self.lowerer.classes.retain(|c| c.name != name);
+        self.lowerer.classes.push(final_meta.clone());
+        self.lowerer.class_map.insert(name.to_string(), final_meta);
+
+        let cls_ref = self.emit(NirOp::ClassRef(name.to_string()));
+        self.env.insert(name.to_string(), cls_ref);
+
+        // Initialize unit variant singletons onto ClassRef attributes
+        for (ord, v) in variants.iter().enumerate() {
+            if v.fields.is_empty() {
+                let inst = self.emit(NirOp::NewInstance {
+                    class_name: name.to_string(),
+                    args: Vec::new(),
+                });
+                let en_s = self.emit(NirOp::Const(NirConst::Str(name.to_string())));
+                let vn_s = self.emit(NirOp::Const(NirConst::Str(v.name.clone())));
+                let ord_v = self.emit(NirOp::Const(NirConst::Int(ord as i64)));
+                let arity_v = self.emit(NirOp::Const(NirConst::Int(0)));
+                let val_v = match &v.value {
+                    Some(ve) => self.lower_expr(ve),
+                    None => ord_v,
+                };
+                for (fname, fval) in [
+                    ("__enum_name", en_s),
+                    ("name", vn_s),
+                    ("tag", vn_s),
+                    ("ordinal", ord_v),
+                    ("value", val_v),
+                    ("__arity", arity_v),
+                ] {
+                    self.emit(NirOp::FieldStore {
+                        target: inst,
+                        field: fname.to_string(),
+                        value: fval,
+                    });
+                }
+                self.emit(NirOp::FieldStore {
+                    target: cls_ref,
+                    field: v.name.clone(),
+                    value: inst,
+                });
+            }
+        }
+    }
+}
+
+fn syn_ident(n: &str) -> Expr {
+    Expr::new(ExprKind::Ident(n.to_string()), Span::default())
+}
+
+fn syn_str(s: &str) -> Expr {
+    Expr::new(ExprKind::Str(s.to_string()), Span::default())
+}
+
+fn syn_ig(n: i64) -> Expr {
+    Expr::new(ExprKind::Int(n), Span::default())
+}
+
+fn syn_bool(b: bool) -> Expr {
+    Expr::new(ExprKind::Bool(b), Span::default())
+}
+
+fn syn_field(target: &str, field: &str) -> Expr {
+    Expr::new(
+        ExprKind::FieldAccess {
+            target: Box::new(syn_ident(target)),
+            field: field.to_string(),
+        },
+        Span::default(),
+    )
+}
+
+fn syn_bin(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    Expr::new(
+        ExprKind::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        },
+        Span::default(),
+    )
+}
+
+fn syn_call(callee: &str, args: Vec<Expr>) -> Expr {
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(syn_ident(callee)),
+            args: args
+                .into_iter()
+                .map(|value| CallArg { name: None, value })
+                .collect(),
+        },
+        Span::default(),
+    )
+}
+
+fn syn_assign(name: &str, value: Expr) -> Stmt {
+    Stmt::new(
+        StmtKind::Assign {
+            name: name.to_string(),
+            is_const: false,
+            visibility: crate::ast::Visibility::Public,
+            type_ann: None,
+            value,
+        },
+        Span::default(),
+    )
+}
+
+fn syn_field_set(target: &str, field: &str, value: Expr) -> Stmt {
+    Stmt::new(
+        StmtKind::FieldAssign {
+            target: syn_ident(target),
+            field: field.to_string(),
+            visibility: None,
+            type_ann: None,
+            value,
+        },
+        Span::default(),
+    )
 }
 
 fn op_uses(op: &NirOp) -> Vec<ValueId> {

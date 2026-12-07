@@ -181,11 +181,14 @@ fn emit_mlir_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), Str
                 BinaryOp::Mod => {
                     let _ = writeln!(out, "    {} = arith.remsi {}, {} : i64", d, l, r);
                 }
-                BinaryOp::And => {
+                BinaryOp::And | BinaryOp::BitAnd => {
                     let _ = writeln!(out, "    {} = arith.andi {}, {} : i64", d, l, r);
                 }
-                BinaryOp::Or => {
+                BinaryOp::Or | BinaryOp::BitOr => {
                     let _ = writeln!(out, "    {} = arith.ori {}, {} : i64", d, l, r);
+                }
+                BinaryOp::BitXor => {
+                    let _ = writeln!(out, "    {} = arith.xori {}, {} : i64", d, l, r);
                 }
                 BinaryOp::Eq | BinaryOp::Is => {
                     let _ = writeln!(

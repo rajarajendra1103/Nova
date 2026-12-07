@@ -403,6 +403,9 @@ fn emit_wasm_block(
                         BinaryOp::Mod => code.push(0x81),                      // i64.rem_s
                         BinaryOp::And => code.push(0x83),                      // i64.and
                         BinaryOp::Or => code.push(0x84),                       // i64.or
+                        BinaryOp::BitAnd => code.push(0x83),                   // i64.and
+                        BinaryOp::BitOr => code.push(0x84),                    // i64.or
+                        BinaryOp::BitXor => code.push(0x85),                   // i64.xor
                         BinaryOp::Eq | BinaryOp::Is => {
                             code.push(0x51); // i64.eq
                             code.push(0xAD); // i64.extend_i32_u

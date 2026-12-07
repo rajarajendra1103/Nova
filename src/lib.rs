@@ -73,7 +73,8 @@ pub fn compile_to_nir(file_name: &str, source: &str) -> Result<nir::NirModule, S
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    let module = nir::lower_program(&program);
+    let mut module = nir::lower_program(&program);
+    nir::optimize_module(&mut module);
     nir::verify_module(&module).map_err(|errs| errs.join("\n"))?;
     Ok(module)
 }

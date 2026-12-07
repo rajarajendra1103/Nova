@@ -44,6 +44,160 @@ fn assert_conformance(name: &str, src: &str) {
 }
 
 #[test]
+fn conformance_enums_and_methods() {
+    let src = r#"
+enum HttpCode:
+    Ok = 200
+    NotFound = 404
+
+enum Shape:
+    Circle(radius: f)
+    Rect(w: f, h: f)
+    Empty
+
+    fn:f area(self):
+        match self:
+            Shape.Circle(r):
+                return 3.0 * r * r
+            Shape.Rect(w, h):
+                return w * h
+            Shape.Empty:
+                return 0.0
+
+c = HttpCode.Ok
+print(c.name, c.value, HttpCode.from_name("NotFound").value, HttpCode.from_value(200).name)
+print(len(HttpCode.names()), len(HttpCode.values()))
+
+s1 = Shape.Circle(2.0)
+s2 = Shape.Rect(3.0, 4.0)
+s3 = Shape.Empty
+print(s1, s2, s3)
+print(s1.area(), s2.area(), s3.area())
+print(s1 == Shape.Circle(2.0), s1 == s2, s3 == Shape.Empty)
+"#;
+    assert_conformance("enums_and_methods", src);
+}
+
+#[test]
+fn conformance_extended_match_and_destructuring() {
+    let src = r#"
+enum Msg:
+    Num(x: ig)
+    Pair(a: ig, b: ig)
+
+fn:s inspect(val):
+    match val:
+        -5 to 0:
+            return "neg-range"
+        1 | 2 | 3:
+            return "small-or"
+        Msg.Num(n) if n > 10:
+            return "big-enum:" + str(n)
+        Msg.Pair(a, b):
+            return "pair:" + str(a + b)
+        [head, *mid, tail]:
+            return "seq:" + str(head) + ":" + str(len(mid)) + ":" + str(tail)
+        txt: s:
+            return "str:" + txt
+        other:
+            return "other:" + str(other)
+
+print(inspect(-3))
+print(inspect(2))
+print(inspect(Msg.Num(25)))
+print(inspect(Msg.Num(4)))
+print(inspect(Msg.Pair(6, 7)))
+print(inspect([10, 20, 30, 40]))
+print(inspect("hello"))
+
+(a, (b, c)) = (1, (2, 3))
+[first, *rest, last] = [10, 20, 30, 40, 50]
+print(a, b, c, first, rest, last)
+
+acc = 0
+for (k, v) in [(1, 10), (2, 20), (3, 30)]:
+    acc = acc + k * v
+print("for-unpack:", acc)
+"#;
+    assert_conformance("match_and_destruct", src);
+}
+
+#[test]
+fn conformance_operator_overloading() {
+    let src = r#"
+class Vec2:
+    init(self, x: ig, y: ig):
+        self.x = x
+        self.y = y
+
+    fn str(self):
+        return "(" + str(self.x) + "," + str(self.y) + ")"
+
+    fn add(self, other):
+        if isinstance(other, Vec2):
+            return Vec2(self.x + other.x, self.y + other.y)
+        return Vec2(self.x + other, self.y + other)
+
+    fn radd(self, lhs):
+        return Vec2(lhs + self.x, lhs + self.y)
+
+    fn sub(self, other):
+        return Vec2(self.x - other.x, self.y - other.y)
+
+    fn mul(self, k: ig):
+        return Vec2(self.x * k, self.y * k)
+
+    fn neg(self):
+        return Vec2(-self.x, -self.y)
+
+    fn eq(self, other):
+        if not isinstance(other, Vec2):
+            return false
+        return self.x == other.x and self.y == other.y
+
+    fn lt(self, other):
+        return (self.x + self.y) < (other.x + other.y)
+
+    fn le(self, other):
+        return (self.x + self.y) <= (other.x + other.y)
+
+    fn bitor(self, other):
+        return Vec2(self.x + other.x, self.y + other.y)
+
+    fn getitem(self, idx: ig):
+        if idx == 0:
+            return self.x
+        return self.y
+
+    fn setitem(self, idx: ig, val: ig):
+        if idx == 0:
+            self.x = val
+        else:
+            self.y = val
+
+    fn call(self, scale: ig):
+        return (self.x + self.y) * scale
+
+    fn:b bool(self):
+        return self.x != 0 or self.y != 0
+
+v1 = Vec2(2, 3)
+v2 = Vec2(4, 1)
+print(v1 + v2, 10 + v1, v2 - v1, v1 * 3, -v1)
+print(v1 == Vec2(2, 3), v1 == v2, v1 < Vec2(5, 5), v1 <= Vec2(2, 3))
+print(Vec2(1, 2) | Vec2(4, 1))
+v1[0] = 9
+print(v1[0], v1[1], v1(10))
+print(b(v1), b(Vec2(0, 0)))
+if b(v1):
+    print("truthy")
+if not b(Vec2(0, 0)):
+    print("falsy")
+"#;
+    assert_conformance("operator_overloading", src);
+}
+
+#[test]
 fn conformance_arithmetic_loops_and_recursion() {
     let src = r#"
 fn:ig factorial(n: ig):

@@ -196,8 +196,18 @@ static int64_t nv_as_ig(NovaVal v) {
     return 0;
 }
 
+static NovaMethod* nv_find_method(NovaClass* cls, const char* name);
+
 static bool nv_as_bool(NovaVal v) {
     if (v.kind == NV_B) return v.as.b;
+    if (v.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(v.as.obj->cls, "bool");
+        if (m) {
+            NovaVal r = m->fn(1, &v);
+            if (r.kind == NV_B) return r.as.b;
+        }
+        return true;
+    }
     nv_throw("TypeError", "expected boolean 'b'");
     return false;
 }
@@ -344,6 +354,27 @@ static bool nv_strict_eq(NovaVal a, NovaVal b) {
     return false;
 }
 
+static NovaVal nv_try_obj_binop(NovaVal a, NovaVal b, const char* fwd, const char* rev, bool* ok) {
+    if (a.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(a.as.obj->cls, fwd);
+        if (m) {
+            NovaVal args[2] = { a, b };
+            *ok = true;
+            return m->fn(2, args);
+        }
+    }
+    if (b.kind == NV_OBJ && rev != NULL) {
+        NovaMethod* m = nv_find_method(b.as.obj->cls, rev);
+        if (m) {
+            NovaVal args[2] = { b, a };
+            *ok = true;
+            return m->fn(2, args);
+        }
+    }
+    *ok = false;
+    return nv_null();
+}
+
 static bool nv_cmp_lt(NovaVal a, NovaVal b) {
     if (a.kind == NV_OBJ) {
         NovaMethod* m = nv_find_method(a.as.obj->cls, "lt");
@@ -368,7 +399,34 @@ static bool nv_cmp_gt(NovaVal a, NovaVal b) {
     return nv_as_double(a) > nv_as_double(b);
 }
 
+static bool nv_cmp_le(NovaVal a, NovaVal b) {
+    if (a.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(a.as.obj->cls, "le");
+        if (m) {
+            NovaVal args[2] = { a, b };
+            return nv_as_bool(m->fn(2, args));
+        }
+    }
+    if (a.kind == NV_S && b.kind == NV_S) return strcmp(a.as.s, b.as.s) <= 0;
+    return nv_as_double(a) <= nv_as_double(b);
+}
+
+static bool nv_cmp_ge(NovaVal a, NovaVal b) {
+    if (a.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(a.as.obj->cls, "ge");
+        if (m) {
+            NovaVal args[2] = { a, b };
+            return nv_as_bool(m->fn(2, args));
+        }
+    }
+    if (a.kind == NV_S && b.kind == NV_S) return strcmp(a.as.s, b.as.s) >= 0;
+    return nv_as_double(a) >= nv_as_double(b);
+}
+
 static NovaVal nv_add(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "add", "radd", &handled);
+    if (handled) return ov;
     if (a.kind == NV_IG && b.kind == NV_IG) {
         if ((b.as.ig > 0 && a.as.ig > INT64_MAX - b.as.ig) ||
             (b.as.ig < 0 && a.as.ig < INT64_MIN - b.as.ig)) {
@@ -387,6 +445,9 @@ static NovaVal nv_add(NovaVal a, NovaVal b) {
 }
 
 static NovaVal nv_sub(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "sub", "rsub", &handled);
+    if (handled) return ov;
     if (a.kind == NV_IG && b.kind == NV_IG) {
         if ((b.as.ig < 0 && a.as.ig > INT64_MAX + b.as.ig) ||
             (b.as.ig > 0 && a.as.ig < INT64_MIN + b.as.ig)) {
@@ -398,6 +459,9 @@ static NovaVal nv_sub(NovaVal a, NovaVal b) {
 }
 
 static NovaVal nv_mul(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "mul", "rmul", &handled);
+    if (handled) return ov;
     if (a.kind == NV_IG && b.kind == NV_IG) {
         int64_t x = a.as.ig, y = b.as.ig;
         if (x > 0 && y > 0 && x > INT64_MAX / y) nv_throw("OverflowError", "integer overflow in multiplication");
@@ -410,6 +474,9 @@ static NovaVal nv_mul(NovaVal a, NovaVal b) {
 }
 
 static NovaVal nv_div(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "div", "rdiv", &handled);
+    if (handled) return ov;
     double lhs = nv_as_double(a), rhs = nv_as_double(b);
     if (rhs == 0.0) nv_throw("DivisionError", "division by zero");
     return nv_f(lhs / rhs);
@@ -425,6 +492,9 @@ static int64_t nv_floor_div_i64(int64_t a, int64_t b) {
 }
 
 static NovaVal nv_floordiv(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "floordiv", "rfloordiv", &handled);
+    if (handled) return ov;
     if (a.kind == NV_IG && b.kind == NV_IG) {
         return nv_ig(nv_floor_div_i64(a.as.ig, b.as.ig));
     }
@@ -434,6 +504,9 @@ static NovaVal nv_floordiv(NovaVal a, NovaVal b) {
 }
 
 static NovaVal nv_mod(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "mod", "rmod", &handled);
+    if (handled) return ov;
     if (a.kind == NV_IG && b.kind == NV_IG) {
         int64_t q = nv_floor_div_i64(a.as.ig, b.as.ig);
         return nv_ig(a.as.ig - q * b.as.ig);
@@ -445,6 +518,9 @@ static NovaVal nv_mod(NovaVal a, NovaVal b) {
 }
 
 static NovaVal nv_pow(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "pow", "rpow", &handled);
+    if (handled) return ov;
     if (a.kind == NV_IG && b.kind == NV_IG && b.as.ig >= 0) {
         int64_t res = 1;
         for (int64_t i = 0; i < b.as.ig; i++) {
@@ -455,7 +531,58 @@ static NovaVal nv_pow(NovaVal a, NovaVal b) {
     return nv_f(pow(nv_as_double(a), nv_as_double(b)));
 }
 
+static NovaVal nv_neg(NovaVal a) {
+    if (a.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(a.as.obj->cls, "neg");
+        if (m) return m->fn(1, &a);
+    }
+    if (a.kind == NV_IG) return nv_sub(nv_ig(0), a);
+    return nv_f(-nv_as_double(a));
+}
+
+static NovaVal nv_bitor(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "bitor", NULL, &handled);
+    if (handled) return ov;
+    return nv_ig(nv_as_ig(a) | nv_as_ig(b));
+}
+
+static NovaVal nv_bitand(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "bitand", NULL, &handled);
+    if (handled) return ov;
+    return nv_ig(nv_as_ig(a) & nv_as_ig(b));
+}
+
+static NovaVal nv_bitxor(NovaVal a, NovaVal b) {
+    bool handled = false;
+    NovaVal ov = nv_try_obj_binop(a, b, "bitxor", NULL, &handled);
+    if (handled) return ov;
+    return nv_ig(nv_as_ig(a) ^ nv_as_ig(b));
+}
+
+static bool nv_in(NovaVal needle, NovaVal hay) {
+    if (hay.kind == NV_LIST || hay.kind == NV_TUPLE) {
+        for (size_t i = 0; i < hay.as.seq->len; i++) {
+            if (nv_strict_eq(needle, hay.as.seq->items[i])) return true;
+        }
+        return false;
+    }
+    if (hay.kind == NV_S && needle.kind == NV_S) {
+        return strstr(hay.as.s, needle.as.s) != NULL;
+    }
+    nv_throw("TypeError", "'in' unsupported for type");
+    return false;
+}
+
 static NovaVal nv_index(NovaVal t, NovaVal idx) {
+    if (t.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(t.as.obj->cls, "getitem");
+        if (m) {
+            NovaVal args[2] = { t, idx };
+            return m->fn(2, args);
+        }
+    }
     if (t.kind == NV_LIST || t.kind == NV_TUPLE) {
         int64_t i = nv_as_ig(idx);
         int64_t len = (int64_t)t.as.seq->len;
@@ -464,6 +591,62 @@ static NovaVal nv_index(NovaVal t, NovaVal idx) {
         return t.as.seq->items[i];
     }
     nv_throw("TypeError", "cannot index value");
+    return nv_null();
+}
+
+static void nv_index_set(NovaVal t, NovaVal idx, NovaVal val) {
+    if (t.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(t.as.obj->cls, "setitem");
+        if (m) {
+            NovaVal args[3] = { t, idx, val };
+            m->fn(3, args);
+            return;
+        }
+    }
+    if (t.kind == NV_LIST) {
+        int64_t i = nv_as_ig(idx);
+        int64_t len = (int64_t)t.as.seq->len;
+        if (i < 0) i += len;
+        if (i < 0 || i >= len) nv_throw("IndexError", "index out of range");
+        t.as.seq->items[i] = val;
+        return;
+    }
+    nv_throw("TypeError", "cannot assign by index");
+}
+
+static NovaVal nv_slice(NovaVal t, bool has_start, NovaVal start_v, bool has_stop, NovaVal stop_v, bool has_step, NovaVal step_v) {
+    if (t.kind == NV_LIST || t.kind == NV_TUPLE) {
+        int64_t len = (int64_t)t.as.seq->len;
+        int64_t step = has_step ? nv_as_ig(step_v) : 1;
+        if (step == 0) nv_throw("ValueError", "slice step cannot be zero");
+        int64_t start = has_start ? nv_as_ig(start_v) : (step > 0 ? 0 : len - 1);
+        int64_t stop = has_stop ? nv_as_ig(stop_v) : (step > 0 ? len : -1);
+        if (start < 0) start += len;
+        if (stop < 0 && has_stop) stop += len;
+        if (step > 0) {
+            if (start < 0) start = 0;
+            if (start > len) start = len;
+            if (stop < 0) stop = 0;
+            if (stop > len) stop = len;
+        } else {
+            if (start >= len) start = len - 1;
+            if (stop >= len) stop = len - 1;
+        }
+        size_t cap = (size_t)len;
+        NovaVal* items = cap > 0 ? (NovaVal*)malloc(sizeof(NovaVal) * cap) : NULL;
+        size_t out_len = 0;
+        if (step > 0) {
+            for (int64_t i = start; i < stop; i += step) items[out_len++] = t.as.seq->items[i];
+        } else {
+            for (int64_t i = start; i > stop; i += step) {
+                if (i >= 0 && i < len) items[out_len++] = t.as.seq->items[i];
+            }
+        }
+        NovaVal res = nv_make_seq(t.kind, out_len, items);
+        if (items) free(items);
+        return res;
+    }
+    nv_throw("TypeError", "cannot slice value");
     return nv_null();
 }
 
@@ -539,6 +722,11 @@ static NovaVal nv_cast_f(NovaVal v) {
 }
 
 static NovaVal nv_cast_b(NovaVal v) {
+    if (v.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(v.as.obj->cls, "bool");
+        if (m) return m->fn(1, &v);
+        return nv_b(true);
+    }
     if (v.kind == NV_B) return v;
     if (v.kind == NV_IG) return nv_b(v.as.ig != 0);
     if (v.kind == NV_F) return nv_b(v.as.f != 0.0);
@@ -743,6 +931,10 @@ static NovaVal nv_super_call(NovaClass* cls, NovaVal recv, const char* method, i
 static NovaVal nv_call_val(NovaVal callee, int argc, NovaVal* argv) {
     if (callee.kind == NV_FN) return callee.as.fn(argc, argv);
     if (callee.kind == NV_CLASS) return nv_new_instance(callee.as.cls, argc, argv);
+    if (callee.kind == NV_OBJ) {
+        NovaMethod* m = nv_find_method(callee.as.obj->cls, "call");
+        if (m) return nv_call_method_entry(m, true, callee.as.obj->cls, true, callee, argc, argv);
+    }
     if (callee.kind == NV_BOUND_METHOD) {
         NovaBoundMethod* b = callee.as.bound;
         if (!b->has_recv) return b->method.fn(argc, argv);
@@ -804,7 +996,8 @@ static bool nv_err_kind_matches(const char* actual, const char* handler) {
         return strcmp(actual, "RuntimeError") == 0 || strcmp(actual, "DivisionError") == 0
             || strcmp(actual, "IndexError") == 0 || strcmp(actual, "KeyError") == 0
             || strcmp(actual, "NameError") == 0 || strcmp(actual, "OverflowError") == 0
-            || strcmp(actual, "EmptyCollectionError") == 0 || strcmp(actual, "MemoryError") == 0;
+            || strcmp(actual, "EmptyCollectionError") == 0 || strcmp(actual, "MemoryError") == 0
+            || strcmp(actual, "CancelledError") == 0 || strcmp(actual, "TimeoutError") == 0;
     }
     return strcmp(actual, handler) == 0;
 }
@@ -1378,11 +1571,7 @@ fn emit_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), String> 
         },
         NirOp::Unary { op: uop, operand } => match uop {
             UnaryOp::Neg => {
-                let _ = writeln!(
-                    out,
-                    "    {} = (v{}.kind == NV_IG) ? nv_sub(nv_ig(0), v{}) : nv_f(-nv_as_double(v{}));",
-                    d, operand.0, operand.0, operand.0
-                );
+                let _ = writeln!(out, "    {} = nv_neg(v{});", d, operand.0);
             }
             UnaryOp::Not => {
                 let _ = writeln!(out, "    {} = nv_b(!nv_as_bool(v{}));", d, operand.0);
@@ -1417,6 +1606,18 @@ fn emit_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), String> 
                 BinaryOp::Pow => {
                     let _ = writeln!(out, "    {} = nv_pow({}, {});", d, l, r);
                 }
+                BinaryOp::BitOr => {
+                    let _ = writeln!(out, "    {} = nv_bitor({}, {});", d, l, r);
+                }
+                BinaryOp::BitAnd => {
+                    let _ = writeln!(out, "    {} = nv_bitand({}, {});", d, l, r);
+                }
+                BinaryOp::BitXor => {
+                    let _ = writeln!(out, "    {} = nv_bitxor({}, {});", d, l, r);
+                }
+                BinaryOp::In => {
+                    let _ = writeln!(out, "    {} = nv_b(nv_in({}, {}));", d, l, r);
+                }
                 BinaryOp::Eq => {
                     let _ = writeln!(out, "    {} = nv_b(nv_strict_eq({}, {}));", d, l, r);
                 }
@@ -1427,21 +1628,13 @@ fn emit_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), String> 
                     let _ = writeln!(out, "    {} = nv_b(nv_cmp_lt({}, {}));", d, l, r);
                 }
                 BinaryOp::LtEq => {
-                    let _ = writeln!(
-                        out,
-                        "    {} = nv_b(nv_as_double({}) <= nv_as_double({}));",
-                        d, l, r
-                    );
+                    let _ = writeln!(out, "    {} = nv_b(nv_cmp_le({}, {}));", d, l, r);
                 }
                 BinaryOp::Gt => {
                     let _ = writeln!(out, "    {} = nv_b(nv_cmp_gt({}, {}));", d, l, r);
                 }
                 BinaryOp::GtEq => {
-                    let _ = writeln!(
-                        out,
-                        "    {} = nv_b(nv_as_double({}) >= nv_as_double({}));",
-                        d, l, r
-                    );
+                    let _ = writeln!(out, "    {} = nv_b(nv_cmp_ge({}, {}));", d, l, r);
                 }
                 BinaryOp::And => {
                     let _ = writeln!(
@@ -1459,12 +1652,6 @@ fn emit_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), String> 
                 }
                 BinaryOp::Is => {
                     let _ = writeln!(out, "    {} = nv_b(nv_strict_eq({}, {}));", d, l, r);
-                }
-                _ => {
-                    return Err(format!(
-                        "AOT C backend does not yet support binary op {:?}",
-                        bop
-                    ));
                 }
             }
         }
@@ -1491,6 +1678,27 @@ fn emit_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), String> 
         NirOp::Index { target, index } => {
             let _ = writeln!(out, "    {} = nv_index(v{}, v{});", d, target.0, index.0);
         }
+        NirOp::Slice {
+            target,
+            start,
+            stop,
+            step,
+        } => {
+            let (hs, sv) = start.map_or((false, "nv_null()".to_string()), |v| {
+                (true, format!("v{}", v.0))
+            });
+            let (he, ev) = stop.map_or((false, "nv_null()".to_string()), |v| {
+                (true, format!("v{}", v.0))
+            });
+            let (hst, stv) = step.map_or((false, "nv_null()".to_string()), |v| {
+                (true, format!("v{}", v.0))
+            });
+            let _ = writeln!(
+                out,
+                "    {} = nv_slice(v{}, {}, {}, {}, {}, {}, {});",
+                d, target.0, hs, sv, he, ev, hst, stv
+            );
+        }
         NirOp::IndexStore {
             target,
             index,
@@ -1498,8 +1706,8 @@ fn emit_inst(out: &mut String, dest: ValueId, op: &NirOp) -> Result<(), String> 
         } => {
             let _ = writeln!(
                 out,
-                "    {{ int64_t _i = nv_as_ig(v{}); if (_i < 0) _i += (int64_t)v{}.as.seq->len; if (_i < 0 || _i >= (int64_t)v{}.as.seq->len) nv_throw(\"IndexError\", \"index out of range\"); v{}.as.seq->items[_i] = v{}; }}",
-                index.0, target.0, target.0, target.0, value.0
+                "    nv_index_set(v{}, v{}, v{}); {} = nv_void();",
+                target.0, index.0, value.0, d
             );
         }
         NirOp::MakeClosure { fn_name, .. } => {

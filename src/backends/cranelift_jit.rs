@@ -192,7 +192,31 @@ extern "C" fn nv_jit_const_str(ptr: *const u8, len: usize) -> i64 {
     with_rt(|rt| rt.alloc(Value::S(text)))
 }
 
+fn lookup_instance_method(h: i64, mname: &str) -> Option<String> {
+    JIT_RT.with(|cell| {
+        let guard = cell.borrow();
+        let rt = guard.as_ref().expect("JIT runtime initialized");
+        if rt.error.is_some() {
+            return None;
+        }
+        if let Value::Instance(inst) = rt.get(h) {
+            inst.borrow()
+                .class_def
+                .methods
+                .get(mname)
+                .map(|f| f.name.clone())
+        } else {
+            None
+        }
+    })
+}
+
 extern "C" fn nv_jit_unary(op_code: i64, operand: i64) -> i64 {
+    if op_code == 0 {
+        if let Some(fn_name) = lookup_instance_method(operand, "neg") {
+            return call_jit_named(&fn_name, &[operand]);
+        }
+    }
     with_rt(|rt| {
         let v = rt.get(operand);
         match op_code {
@@ -257,27 +281,13 @@ extern "C" fn nv_jit_binary(op_code: i64, l_h: i64, r_h: i64) -> i64 {
         let custom_op = match op_code {
             7 | 16 | 8 => Some("eq"),
             9 => Some("lt"),
+            10 => Some("le"),
             11 => Some("gt"),
+            12 => Some("ge"),
             _ => None,
         };
         if let Some(mname) = custom_op {
-            let method_fn = JIT_RT.with(|cell| {
-                let guard = cell.borrow();
-                let rt = guard.as_ref().expect("JIT runtime initialized");
-                if rt.error.is_some() {
-                    return None;
-                }
-                if let Value::Instance(inst) = rt.get(l_h) {
-                    inst.borrow()
-                        .class_def
-                        .methods
-                        .get(mname)
-                        .map(|f| f.name.clone())
-                } else {
-                    None
-                }
-            });
-            if let Some(fn_name) = method_fn {
+            if let Some(fn_name) = lookup_instance_method(l_h, mname) {
                 let res_h = call_jit_named(&fn_name, &[l_h, r_h]);
                 return with_rt(|rt| {
                     let b = match rt.get(res_h) {
@@ -286,6 +296,29 @@ extern "C" fn nv_jit_binary(op_code: i64, l_h: i64, r_h: i64) -> i64 {
                     };
                     rt.alloc(Value::B(if op_code == 8 { !b } else { b }))
                 });
+            }
+        }
+    }
+    if matches!(op_code, 0..=6 | 17..=19) {
+        let (fwd, rev): (&str, Option<&str>) = match op_code {
+            0 => ("add", Some("radd")),
+            1 => ("sub", Some("rsub")),
+            2 => ("mul", Some("rmul")),
+            3 => ("div", Some("rdiv")),
+            4 => ("floordiv", Some("rfloordiv")),
+            5 => ("mod", Some("rmod")),
+            6 => ("pow", Some("rpow")),
+            17 => ("bitor", None),
+            18 => ("bitand", None),
+            19 => ("bitxor", None),
+            _ => unreachable!(),
+        };
+        if let Some(fn_name) = lookup_instance_method(l_h, fwd) {
+            return call_jit_named(&fn_name, &[l_h, r_h]);
+        }
+        if let Some(rev_m) = rev {
+            if let Some(fn_name) = lookup_instance_method(r_h, rev_m) {
+                return call_jit_named(&fn_name, &[r_h, l_h]);
             }
         }
     }
@@ -306,6 +339,30 @@ extern "C" fn nv_jit_binary(op_code: i64, l_h: i64, r_h: i64) -> i64 {
             10 => cmp_values(&lv, &rv, None).map(|o| Value::B(o.is_le())),
             11 => cmp_values(&lv, &rv, None).map(|o| Value::B(o.is_gt())),
             12 => cmp_values(&lv, &rv, None).map(|o| Value::B(o.is_ge())),
+            17 => match (&lv, &rv) {
+                (Value::Ig(a), Value::Ig(b)) => Ok(Value::Ig(a | b)),
+                _ => Err(RuntimeError::new(
+                    RuntimeErrorKind::TypeError,
+                    "'|' requires integer or bitor-overloaded operands",
+                    None,
+                )),
+            },
+            18 => match (&lv, &rv) {
+                (Value::Ig(a), Value::Ig(b)) => Ok(Value::Ig(a & b)),
+                _ => Err(RuntimeError::new(
+                    RuntimeErrorKind::TypeError,
+                    "'&' requires integer or bitand-overloaded operands",
+                    None,
+                )),
+            },
+            19 => match (&lv, &rv) {
+                (Value::Ig(a), Value::Ig(b)) => Ok(Value::Ig(a ^ b)),
+                _ => Err(RuntimeError::new(
+                    RuntimeErrorKind::TypeError,
+                    "'^' requires integer or bitxor-overloaded operands",
+                    None,
+                )),
+            },
             13 => match (lv, rv) {
                 (Value::B(a), Value::B(b)) => Ok(Value::B(a && b)),
                 _ => Err(RuntimeError::new(
@@ -355,6 +412,13 @@ extern "C" fn nv_jit_binary(op_code: i64, l_h: i64, r_h: i64) -> i64 {
 }
 
 extern "C" fn nv_jit_truthy(v_h: i64) -> i64 {
+    if let Some(fn_name) = lookup_instance_method(v_h, "bool") {
+        let r_h = call_jit_named(&fn_name, &[v_h]);
+        return with_rt(|rt| match rt.get(r_h) {
+            Value::B(b) => i64::from(b),
+            _ => 0,
+        });
+    }
     JIT_RT.with(|cell| {
         let mut guard = cell.borrow_mut();
         let rt = guard.as_mut().expect("JIT runtime initialized");
@@ -363,6 +427,7 @@ extern "C" fn nv_jit_truthy(v_h: i64) -> i64 {
         }
         match rt.get(v_h) {
             Value::B(b) => i64::from(b),
+            Value::Instance(_) => 1,
             other => {
                 rt.set_err(RuntimeError::new(
                     RuntimeErrorKind::TypeError,
@@ -420,6 +485,9 @@ extern "C" fn nv_jit_make_map(ptr: *const i64, pair_count: usize) -> i64 {
 }
 
 extern "C" fn nv_jit_index(target_h: i64, idx_h: i64) -> i64 {
+    if let Some(fn_name) = lookup_instance_method(target_h, "getitem") {
+        return call_jit_named(&fn_name, &[target_h, idx_h]);
+    }
     with_rt(|rt| {
         let tv = rt.get(target_h);
         let iv = rt.get(idx_h);
@@ -487,6 +555,10 @@ extern "C" fn nv_jit_index(target_h: i64, idx_h: i64) -> i64 {
 }
 
 extern "C" fn nv_jit_index_store(target_h: i64, idx_h: i64, val_h: i64) -> i64 {
+    if let Some(fn_name) = lookup_instance_method(target_h, "setitem") {
+        call_jit_named(&fn_name, &[target_h, idx_h, val_h]);
+        return 0;
+    }
     with_rt(|rt| {
         let tv = rt.get(target_h);
         let iv = rt.get(idx_h);
@@ -587,6 +659,27 @@ extern "C" fn nv_jit_slice(
 }
 
 extern "C" fn nv_jit_cast(val_h: i64, tag: i64) -> i64 {
+    if tag == 2 {
+        let s = format_handle_display(val_h);
+        return with_rt(|rt| rt.alloc(Value::S(s)));
+    }
+    if tag == 3 {
+        if let Some(fn_name) = lookup_instance_method(val_h, "bool") {
+            return call_jit_named(&fn_name, &[val_h]);
+        }
+        return with_rt(|rt| {
+            let b = match rt.get(val_h) {
+                Value::B(b) => b,
+                Value::Ig(n) => n != 0,
+                Value::F(x) => x != 0.0,
+                Value::S(s) => !s.is_empty(),
+                Value::Null => false,
+                Value::List(l) => !l.borrow().is_empty(),
+                _ => true,
+            };
+            rt.alloc(Value::B(b))
+        });
+    }
     with_rt(|rt| {
         let v = rt.get(val_h);
         match tag {
@@ -634,22 +727,6 @@ extern "C" fn nv_jit_cast(val_h: i64, tag: i64) -> i64 {
                     None,
                 )),
             },
-            2 => {
-                let s = v.format_display();
-                rt.alloc(Value::S(s))
-            }
-            3 => {
-                let b = match v {
-                    Value::B(b) => b,
-                    Value::Ig(n) => n != 0,
-                    Value::F(x) => x != 0.0,
-                    Value::S(s) => !s.is_empty(),
-                    Value::Null => false,
-                    Value::List(l) => !l.borrow().is_empty(),
-                    _ => true,
-                };
-                rt.alloc(Value::B(b))
-            }
             _ => val_h,
         }
     })
@@ -1826,6 +1903,40 @@ extern "C" fn nv_jit_call_value(callee_h: i64, argv_ptr: *const i64, argc: usize
                 }
             },
             Value::Class(cls) => Target::Construct(cls.name.clone()),
+            Value::Instance(inst) => {
+                let fn_opt = inst
+                    .borrow()
+                    .class_def
+                    .methods
+                    .get("call")
+                    .map(|f| f.name.clone());
+                match fn_opt {
+                    Some(cname) => match rt.fn_ptrs.get(&cname).copied() {
+                        Some(pair) => {
+                            let mut full = Vec::with_capacity(1 + args.len());
+                            full.push(callee_h);
+                            full.extend_from_slice(args);
+                            Target::Ptr(pair, full)
+                        }
+                        None => {
+                            rt.set_err(RuntimeError::new(
+                                RuntimeErrorKind::NameError,
+                                format!("method '{}' is not compiled in JIT", cname),
+                                None,
+                            ));
+                            Target::ErrDone
+                        }
+                    },
+                    None => {
+                        rt.set_err(RuntimeError::new(
+                            RuntimeErrorKind::TypeError,
+                            format!("type '{}' is not callable", inst.borrow().class_def.name),
+                            None,
+                        ));
+                        Target::ErrDone
+                    }
+                }
+            }
             other => {
                 rt.set_err(RuntimeError::new(
                     RuntimeErrorKind::TypeError,

@@ -55,3 +55,4 @@
 - [x] Stage 2 Language Ergonomics (`enum`, extended `match` patterns & guards, nested/`*rest` destructuring, non-dunder operator overloading, custom `@decorator`s, lazy `yield` generators) (`ADR-027`).
 - [x] Stage 3 Production Concurrency & Async Runtime (`WorkerPool` unified `spawn` & non-blocking `async fn`, bounded/closable `Channel`, `await_all`/`await_any`/`await_timeout`, `Task` inspection/timeouts/cancel, `CancellationToken`, `CancelledError`/`TimeoutError`) (`ADR-028`).
 - [x] Stage 4 Developer Tooling (`nova fmt`, `nova run --profile` & `nova bench`, `nova debug` DAP/CLI + VS Code F5 launch, `nova pkg` with `nova.toml`/`nova.lock`/`nova_packages/`) (`ADR-029`).
+- [x] Option B Phase 1 — NIR Parity & SSA Optimizer (`enum`, extended `match` patterns/guards, `*rest`/nested destructuring, compiled operator overloading, `NirOp::Slice`, `optimize_module` RPO/folding/DCE across AOT & Cranelift JIT) (`ADR-030`).

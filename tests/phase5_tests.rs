@@ -134,3 +134,27 @@ par for n in nums:
     let nir = compile_to_nir("nir_test.nv", src).unwrap();
     assert!(nir.functions.len() >= 3); // __main, clamp, __par_body_0
 }
+
+#[test]
+fn nir_optimizer_folds_constants_prunes_dead_branches_and_verifies() {
+    let src = r#"
+x = 2 + 3 * 4
+if true:
+    y = x + 1
+else:
+    y = 9999
+print(y)
+"#;
+    let unopt = nova::nir::lower_program(&nova::check_source("opt.nv", src).unwrap());
+    let mut opt = unopt.clone();
+    let stats = nova::nir::optimize_module(&mut opt);
+    assert!(stats.folded_consts > 0);
+    assert!(stats.simplified_branches > 0);
+    assert!(stats.removed_dead_blocks > 0);
+    nova::nir::verify_module(&opt).expect("optimized NIR must verify");
+
+    let mut interp_out = Vec::new();
+    run_source_with_output("opt.nv", src, &mut interp_out).unwrap();
+    let jit_out = nova::run_source_jit("opt_jit.nv", src).unwrap();
+    assert_eq!(jit_out, String::from_utf8(interp_out).unwrap());
+}
