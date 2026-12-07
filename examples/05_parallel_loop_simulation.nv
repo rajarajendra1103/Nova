@@ -1,0 +1,45 @@
+# Showcase 05: Large-Scale Parallel Loop (`par for`) & Deterministic Reductions
+# Run: nova run examples/05_parallel_loop_simulation.nv
+
+# Pure per-sample workload (zero overflow, CPU-bound math)
+fn:f risk_score(sample_id: ig):
+    h = (sample_id * 1103515245 + 12345) % 100000
+    if h < 0:
+        h = -h
+    return (h / 1000.0) + ((sample_id % 17) * 0.5)
+
+fn:b is_critical(score: f):
+    return score >= 95.0
+
+# 1. Generate 10,000 samples (157 x 64-item parallel worker chunks)
+scores = take risk_score(i) in range(0 to 10000)
+
+# 2. Bit-for-bit deterministic multi-core reductions (64-item chunks + binary tree merge)
+total_risk = parallel.sum(scores)
+peak_risk = parallel.max(scores)
+critical_n = parallel.count(scores, (s) => is_critical(s))
+
+print("Samples:", len(scores))
+print("Mean risk:", total_risk / len(scores))
+print("Peak risk:", peak_risk)
+print("Critical (>= 95.0):", critical_n)
+
+# 3. Compiler-checked `par for` loop across WorkerPool threads
+#    Shared mutable outer variables/lists are rejected at compile time;
+#    thread-safe `Atomic` and bounded `Channel` are allowed safely.
+alerts = Channel(4096)
+checked = Atomic(0)
+extreme = Atomic(0)
+
+par for s in scores if s >= 95.0:
+    checked.fetch_add(1)
+    # Worker-local lists and variables are isolated per worker
+    bucket = [s, s - 95.0]
+    if bucket[1] >= 10.0:
+        extreme.fetch_add(1)
+        alerts.try_send(s)
+
+alerts.close()
+print("Checked in par for:", checked.load())
+print("Extreme (>= 105.0):", extreme.load())
+print("Alerts queued in channel:", alerts.len())

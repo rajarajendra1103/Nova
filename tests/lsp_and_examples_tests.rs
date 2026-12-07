@@ -142,6 +142,7 @@ fn showcase_examples_check_run_and_test_cleanly() {
         "02_concurrency_and_parallel.nv",
         "03_stdlib_json_fs_math.nv",
         "04_data_pipelines_and_match.nv",
+        "05_parallel_loop_simulation.nv",
         "showcase_test.nv",
     ];
 

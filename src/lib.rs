@@ -356,17 +356,23 @@ fn compile_c_to_native(c_path: &Path, obj_path: &Path, exe_out: &Path) -> Result
         // Fallback: initialize VS 2022 BuildTools environment if cl.exe is not on PATH
         let vcvars = r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat";
         if Path::new(vcvars).exists() {
-            let cmd_line = format!(
-                "\"{}\" >nul && cl.exe /nologo /O2 /W3 /Fo:\"{}\" /Fe:\"{}\" \"{}\"",
+            let bat_path =
+                std::env::temp_dir().join(format!("nova_msvc_{}.cmd", std::process::id()));
+            let bat_body = format!(
+                "@echo off\r\ncall \"{}\" >nul\r\ncl.exe /nologo /O2 /W3 /Fo:\"{}\" /Fe:\"{}\" \"{}\"\r\n",
                 vcvars,
                 obj_path.display(),
                 exe_out.display(),
                 c_path.display()
             );
+            fs::write(&bat_path, bat_body)
+                .map_err(|e| format!("failed to write MSVC wrapper script: {}", e))?;
             let out = std::process::Command::new("cmd")
-                .args(["/C", &cmd_line])
-                .output()
-                .map_err(|e| format!("failed to launch MSVC cl.exe: {}", e))?;
+                .args(["/C"])
+                .arg(&bat_path)
+                .output();
+            let _ = fs::remove_file(&bat_path);
+            let out = out.map_err(|e| format!("failed to launch MSVC cl.exe: {}", e))?;
             if out.status.success() {
                 return Ok(());
             }

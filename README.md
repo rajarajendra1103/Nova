@@ -55,10 +55,30 @@ nova lsp                                # Start stdio Language Server Protocol s
 ## Showcase Examples (`examples/`) & Editor Tooling (`editors/vscode/`)
 - **OOP, Interfaces, Generics & Custom Errors**: `nova run examples/01_oop_generics_domain.nv`
 - **Data Parallelism & Concurrency**: `nova run examples/02_concurrency_and_parallel.nv`
+- **10,000-Sample Parallel Loop Simulation (`par for`)**: `nova run examples/05_parallel_loop_simulation.nv`
 - **Pure-Rust Stdlib (`math`, `fs`, `json`)**: `nova run examples/03_stdlib_json_fs_math.nv`
 - **Pipelines, Lambdas, Match, BigInt & Complex**: `nova run examples/04_data_pipelines_and_match.nv`
 - **Test Runner Showcase**: `nova test examples`
-- **VS Code Extension**: See [`editors/vscode/README.md`](editors/vscode/README.md) for `.nv` TextMate highlighting + zero-dependency `nova lsp` integration.
+- **VS Code / Antigravity Extension**: See [`editors/vscode/README.md`](editors/vscode/README.md) for `.nv` TextMate highlighting + zero-dependency `nova lsp` + F5 `nova debug --dap` integration.
+
+## Running Compiled Binaries (AOT & JIT Compiler)
+
+Nova compiles `.nv` programs ahead-of-time via **SSA NIR -> C11 -> MSVC `cl.exe` / `cc`** using `nova build` (no separate `compile` subcommand):
+
+```bash
+# 1. Build a native executable from a .nv file (produces app.exe on Windows, or <name>.out on Unix)
+nova build examples/01_oop_generics_domain.nv -o app.exe
+
+# 2. Run the compiled native binary directly
+./app.exe
+
+# Or compile & execute in memory in one step via Cranelift JIT:
+nova run --jit examples/01_oop_generics_domain.nv
+```
+
+- On Windows, `nova build` automatically initializes VS 2022 `vcvars64.bat` if `cl.exe` is not already on your `PATH`.
+- Alternative outputs: `nova build program.nv --emit-c`, `nova build program.nv --target wasm`, and `nova build program.nv --emit-mlir`.
+- **Scope note**: `nova build` (C11 AOT) and `nova run --jit` compile NIR-supported features (core control flow, functions/recursion, `match`/`check`, collections, `par for`/`parallel.*`, OOP classes/inheritance/properties/bound methods, `try`/`handle`/`finally` custom errors, and `arena:`/`unsafe:`/`Weak`/`drop` memory). Programs using the 19 pure-Rust stdlib modules, `enum`/`yield` generators, or Stage 3 `async`/`await`/`spawn`/`Channel` execute on `nova run <file.nv>`.
 
 ## License
 
