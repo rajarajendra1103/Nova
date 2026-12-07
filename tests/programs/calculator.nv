@@ -1,0 +1,35 @@
+# Reference Program 1: Calculator
+# Exercises arithmetic, explicit conversions, check:, and DivisionError / ValueError handling.
+
+fn compute(op: s, raw_a: s, raw_b: s):
+    a = f(raw_a)
+    b = f(raw_b)
+    check:
+        op == "+":
+            return a + b
+        op == "-":
+            return a - b
+        op == "*":
+            return a * b
+        op == "/":
+            return a / b
+        op == "//":
+            return ig(a) // ig(b)
+        op == "%":
+            return ig(a) % ig(b)
+        op == "**":
+            return a ** b
+        else:
+            throw ValueError("Unsupported operator: " + op)
+
+ops = [("+", "10", "5"), ("/", "10", "4"), ("//", "-7", "2"), ("%", "-7", "2"), ("/", "10", "0"), ("?", "1", "2"), ("+", "abc", "2")]
+
+for item in ops:
+    op, ra, rb = item
+    try:
+        res = compute(op, ra, rb)
+        print(op, ra, rb, "=", res)
+    handle DivisionError as err:
+        print(op, "error:", err.type, "-", err.message)
+    handle ValueError as err:
+        print(op, "error:", err.type, "-", err.message)

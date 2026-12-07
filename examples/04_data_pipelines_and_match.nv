@@ -1,0 +1,37 @@
+# Showcase 04: Control Flow, Comprehensions, Lambdas, BigInt & Complex Numbers
+# Run via Interpreter or Cranelift JIT:
+#   nova run examples/04_data_pipelines_and_match.nv
+#   nova run --jit examples/04_data_pipelines_and_match.nv
+#   nova build examples/04_data_pipelines_and_match.nv -o pipeline.exe
+
+fn:s classify(score: ig):
+    check:
+        score >= 90:
+            return "A"
+        score >= 75:
+            return "B"
+        else:
+            return "C"
+
+fn:s status_label(code: ig):
+    match code:
+        1:
+            return "OK"
+        2:
+            return "WARN"
+        _:
+            return "ERR"
+
+nums = [1, 2, 3, 4, 5, 6]
+squares = take x * x in nums if x % 2 == 0
+double_fn = (n) => n * 2
+
+print("Scores:", classify(95), classify(80), classify(50))
+print("Statuses:", status_label(1), status_label(9))
+print("Even squares:", squares, "doubled(7):", double_fn(7))
+
+# Arbitrary-precision BigInt & native complex numbers
+huge = big("100000000000000000000") + big(2345)
+z = (3.0 + 4.0i) + cx(1.0, -1.0)
+print("BigInt:", huge)
+print("Complex:", z, "real:", z.real, "imag:", z.imag)

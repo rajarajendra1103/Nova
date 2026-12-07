@@ -1,0 +1,33 @@
+# Showcase 03: Pure-Rust Stdlib (math, json, fs)
+# Run: nova run examples/03_stdlib_json_fs_math.nv
+
+import math
+import json
+import fs
+
+# Geometry using math
+radius = 5.0
+area = math.pi * math.power(radius, 2.0)
+print("Area r=5:", math.round(area), "gcd(36, 48):", math.gcd(36, 48))
+
+# Serialize an OOP instance cleanly via json
+class Telemetry:
+    init(self, sensor: s, reading: f, active: b):
+        self.sensor: s = sensor
+        self.reading: f = reading
+        self.active: b = active
+
+sample = Telemetry("thermal-A", 42.5, true)
+encoded = json.stringify(sample)
+print("JSON:", encoded)
+
+tmp_file = "_nova_showcase_telemetry.json"
+try:
+    fs.write_file(tmp_file, encoded)
+    loaded = fs.read_file(tmp_file)
+    parsed = json.parse(loaded)
+    print("Reloaded sensor:", parsed["sensor"], "reading:", parsed["reading"])
+finally:
+    if fs.exists(tmp_file):
+        fs.remove_file(tmp_file)
+print("Cleaned up:", not fs.exists(tmp_file))

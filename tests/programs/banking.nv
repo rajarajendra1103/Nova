@@ -1,0 +1,31 @@
+# Reference Program 3: Banking
+# Exercises strict lexical scope (state passed & returned), cont, throw, finally, and multi-returns.
+
+cont MIN_BALANCE = 100.0
+
+fn:(f, s) deposit(balance: f, amount: f):
+    if amount <= 0:
+        throw ValueError("Deposit must be positive")
+    return balance + amount, "deposited"
+
+fn:(f, s) withdraw(balance: f, amount: f):
+    if amount <= 0:
+        throw ValueError("Withdrawal must be positive")
+    if balance - amount < MIN_BALANCE:
+        throw ValueError("Insufficient funds below minimum balance")
+    return balance - amount, "withdrawn"
+
+balance: f = 500.0
+balance, status = deposit(balance, 250.0)
+print(status, balance)
+
+try:
+    balance, status = withdraw(balance, 700.0)
+    print(status, balance)
+handle ValueError as err:
+    print("Blocked:", err.message)
+finally:
+    print("Audit balance:", balance)
+
+balance, status = withdraw(balance, 200.0)
+print(status, balance)

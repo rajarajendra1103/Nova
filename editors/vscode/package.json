@@ -1,0 +1,83 @@
+{
+  "name": "nova-lang",
+  "displayName": "Nova Language Support",
+  "description": "Syntax highlighting, diagnostics, completions, hover, go-to-definition, and outline via nova lsp",
+  "version": "0.1.0",
+  "publisher": "nova-lang",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "nova",
+        "aliases": [
+          "Nova",
+          "nova"
+        ],
+        "extensions": [
+          ".nv"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nova",
+        "scopeName": "source.nova",
+        "path": "./syntaxes/nova.tmLanguage.json"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "nova",
+        "label": "Nova Debug",
+        "languages": [
+          "nova"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Absolute path to a Nova (.nv) source file.",
+                "default": "${file}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Pause on the first executable statement.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "nova",
+            "request": "launch",
+            "name": "Debug Current Nova File",
+            "program": "${file}",
+            "stopOnEntry": false
+          }
+        ]
+      }
+    ],
+    "configuration": {
+      "title": "Nova",
+      "properties": {
+        "nova.executablePath": {
+          "type": "string",
+          "default": "nova",
+          "description": "Path to the nova CLI executable (invoked as `<path> lsp`)."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "nova"
+version = "0.1.0"
+edition = "2021"
+description = "Nova (Next-gen Omni Versatile Architecture) programming language compiler and interpreter"
+
+[dependencies]
+cranelift-codegen = "0.135.1"
+cranelift-frontend = "0.135.1"
+cranelift-jit = "0.135.1"
+cranelift-module = "0.135.1"
+cranelift-native = "0.135.1"

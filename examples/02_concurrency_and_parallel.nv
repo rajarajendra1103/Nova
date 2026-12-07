@@ -1,0 +1,36 @@
+# Showcase 02: Data Parallelism & Thread-Safe Concurrency
+# Run: nova run examples/02_concurrency_and_parallel.nv
+
+values = [10, 25, 30, 45, 50, 65]
+print("Parallel sum:", parallel.sum(values))
+print("Parallel min/max:", parallel.min(values), parallel.max(values))
+print("Count >= 30:", parallel.count(values, (x) => x >= 30))
+
+# Deterministic parallel loop execution (isolated per-item iteration)
+par for item in values if item >= 45:
+    sq = item * item
+    print("par item sq:", sq)
+
+# Spawned background workers communicating over Channel[ig], Mutex, and Atomic
+ch = Channel[ig]()
+counter = Atomic(0)
+shared_sum = Mutex(100)
+
+fn:ig worker(ch_arg, m_arg, a_arg, sem_arg, id: ig, mult: ig):
+    sem_arg.acquire()
+    a_arg.fetch_add(1)
+    m_arg.set(m_arg.get() + id * mult)
+    send(ch_arg, id * mult)
+    sem_arg.release()
+    return id * mult
+
+sem = Semaphore(1)
+t1 = spawn worker(ch, shared_sum, counter, sem, 1, 10)
+t2 = spawn worker(ch, shared_sum, counter, sem, 2, 10)
+r1 = await t1
+r2 = await t2
+
+m1 = receive(ch)
+m2 = receive(ch)
+print("Workers finished:", r1, r2, "atomic:", counter.load(), "mutex:", shared_sum.get())
+print("Channel received sum:", m1 + m2)

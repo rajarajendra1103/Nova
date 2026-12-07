@@ -1,0 +1,75 @@
+# Showcase 01: OOP, Interfaces, Generics (Box[T]), Properties, & Custom Errors
+# Run: nova run examples/01_oop_generics_domain.nv
+
+interface Identifiable:
+    fn id_tag(self) -> s
+
+frozen class AuditMeta:
+    init(self, created_by: s, revision: ig):
+        self.created_by = created_by
+        self.revision = revision
+
+class InsufficientFundsError extends ValueError:
+    init(self, msg: s, shortfall: f):
+        super.init(msg)
+        self.shortfall = shortfall
+
+class Box[T]:
+    init(self, value: T):
+        self.value = value
+    fn map_label(self, prefix: s):
+        return prefix + ":" + str(self.value)
+
+class Account implements Identifiable:
+    bank_name = "Nova Reserve"
+
+    init(self, owner: s, opening_balance: f):
+        self.owner = owner
+        self.private _balance: f = opening_balance
+
+    fn id_tag(self) -> s:
+        return "ACCT-" + self.owner
+
+    @property
+    fn balance(self) -> f:
+        return self._balance
+
+    @setter
+    fn balance(self, value: f):
+        if value < 0.0:
+            throw InsufficientFundsError("balance cannot be negative", -value)
+        self._balance = value
+
+    @staticmethod
+    fn fee_rate() -> f:
+        return 0.015
+
+    @classmethod
+    fn banner(cls) -> s:
+        return cls.bank_name
+
+    fn str(self) -> s:
+        return self.owner + "($" + str(self.balance) + ")"
+
+class SavingsAccount extends Account:
+    init(self, owner: s, opening_balance: f, rate: f):
+        super.init(owner, opening_balance)
+        self.rate = rate
+
+    fn accrue(self):
+        self.balance = self.balance + self.balance * self.rate
+
+meta = AuditMeta("system", 1)
+acct = SavingsAccount("Ada", 1000.0, 0.05)
+acct.accrue()
+boxed = Box[s](acct.id_tag())
+
+print(Account.banner(), Account.fee_rate())
+print(acct, boxed.map_label("TAG"), meta.created_by, meta.revision)
+
+try:
+    acct.balance = -25.0
+handle InsufficientFundsError as err:
+    print("Caught:", err.message, "shortfall:", err.shortfall)
+finally:
+    print("Audit balance:", acct.balance)

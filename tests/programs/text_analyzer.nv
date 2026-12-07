@@ -1,0 +1,26 @@
+# Reference Program 5: Text Analyzer
+# Exercises UTF-8 string methods, insertion-ordered frequency map, sorting, and math module import.
+
+import math
+
+sample = "  Nova is fast, Nova is clean, and Nova runs safe!  "
+cleaned = sample.trim().lower().replace(",", "").replace("!", "")
+words = cleaned.split(" ")
+
+freq = {}
+for w in words:
+    if w.len() == 0:
+        skip
+    if freq.is(w):
+        freq[w] = freq[w] + 1
+    else:
+        freq[w] = 1
+
+print("Word count:", len(words))
+print("Unique words:", len(freq))
+print("Nova count:", freq["nova"])
+print("Contains 'safe':", cleaned.contains("safe"))
+print("Sqrt of unique:", math.sqrt(len(freq)))
+
+for k in freq:
+    print(k, "->", freq[k])

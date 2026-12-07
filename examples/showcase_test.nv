@@ -1,0 +1,25 @@
+# Showcase 05: Automated Nova Test Suite (run with `nova test examples`)
+
+import math
+import json
+
+class Vector:
+    init(self, x: ig, y: ig):
+        self.x = x
+        self.y = y
+    fn eq(self, other):
+        return self.x == other.x and self.y == other.y
+    fn mag_sq(self) -> ig:
+        return self.x * self.x + self.y * self.y
+
+fn test_vector_equality_and_math():
+    v1 = Vector(3, 4)
+    v2 = Vector(3, 4)
+    assert(v1 == v2)
+    assert_eq(v1.mag_sq(), 25)
+    assert_eq(math.gcd(42, 56), 14)
+
+fn test_json_roundtrip():
+    obj = json.parse("{\"lang\": \"Nova\", \"stable\": true}")
+    assert_eq(obj["lang"], "Nova")
+    assert(obj["stable"])

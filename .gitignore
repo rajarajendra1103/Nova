@@ -1,0 +1,23 @@
+# Rust / Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Compiled Nova outputs & local test scratch
+*.exe
+*.out
+*.wasm
+*.ll
+*.o
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

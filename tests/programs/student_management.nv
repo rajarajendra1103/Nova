@@ -1,0 +1,40 @@
+# Reference Program 2: Student Management
+# Exercises nested collections, optional types (T?), default/named args, sorting, and match.
+
+fn:s grade_band(score: ig):
+    check:
+        score >= 90:
+            return "A"
+        score >= 75:
+            return "B"
+        score >= 60:
+            return "C"
+        else:
+            return "D"
+
+fn format_student(name: s, score: ig, honor: s? = null):
+    band = grade_band(score)
+    label = band
+    match band:
+        "A":
+            label = "A (Distinction)"
+        "B":
+            label = "B (Merit)"
+        _:
+            label = band
+    if honor != null:
+        return name + ": " + label + " [" + honor + "]"
+    return name + ": " + label
+
+students = [
+    {"name": "Raja", "score": 85, "honor": null},
+    {"name": "Arun", "score": 94, "honor": "Gold"},
+    {"name": "Kiran", "score": 72, "honor": null}
+]
+
+scores = take st["score"] in students
+print("Sorted desc:", dsorted(scores))
+print("Top score:", max(scores), "Average:", sum(scores) / len(scores))
+
+for st in students:
+    print(format_student(score = st["score"], name = st["name"], honor = st["honor"]))

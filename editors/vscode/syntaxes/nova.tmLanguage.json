@@ -1,0 +1,147 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Nova",
+  "scopeName": "source.nova",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#decorators" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#definitions" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.number-sign.nova", "match": "#.*$" },
+        { "name": "comment.line.double-slash.nova", "match": "(?<!\\S)//.*$" }
+      ]
+    },
+    "decorators": {
+      "patterns": [
+        {
+          "name": "entity.name.function.decorator.nova",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.nova",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.nova", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.quoted.single.nova",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.nova", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.complex.nova",
+          "match": "\\b[0-9]+(\\.[0-9]+)?i\\b"
+        },
+        {
+          "name": "constant.numeric.float.nova",
+          "match": "\\b[0-9]+\\.[0-9]+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.nova",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "definitions": {
+      "patterns": [
+        {
+          "match": "\\b(class|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.nova" },
+            "2": { "name": "entity.name.type.class.nova" }
+          }
+        },
+        {
+          "match": "\\b(fn)(?::[A-Za-z_][A-Za-z0-9_\\[\\]?]*)?\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.nova" },
+            "2": { "name": "entity.name.function.nova" }
+          }
+        },
+        {
+          "match": "\\b(init)\\b",
+          "name": "entity.name.function.constructor.nova"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.nova",
+          "match": "\\b(if|elif|else|check|match|for|par|in|to|step|while|skip|stop|return|yield|try|handle|finally|throw|await|pass|take|arena|unsafe)\\b"
+        },
+        {
+          "name": "keyword.declaration.nova",
+          "match": "\\b(fn|class|enum|interface|extends|implements|cont|async|abstract|final|frozen|public|private|protected|import|from|as|export)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.nova",
+          "match": "\\b(and|or|not|is)\\b"
+        },
+        {
+          "name": "variable.language.nova",
+          "match": "\\b(self|super|cls)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.nova",
+          "match": "\\b(ig|f|s|b|c|big|cx|list|tuple|set|map|void|Channel)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.nova",
+          "match": "\\b(true|false|null)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.nova",
+          "match": "\\b(print|len|next|str|repr|type|isinstance|issubclass|hasattr|getattr|setattr|delattr|dir|hash|assert|assert_eq|range|sum|min|max|abs|round|big|cx|deepcopy|swap|spawn|drop|Weak|weak|Channel|Mutex|Atomic|Semaphore|CancellationToken|await_all|await_any|await_timeout|send|receive|try_receive|recv_timeout)\\b"
+        },
+        {
+          "name": "support.module.nova",
+          "match": "\\b(math|fs|json|parallel|random|time|path|regex|sys|net|mem|hash|encoding|datetime|csv|xml|compression|process|env|testing)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.nova",
+          "match": "(=>|==|!=|<=|>=|//|\\*\\*|\\+=|-=|\\*=|/=|[+\\-*/%<>=!])"
+        }
+      ]
+    }
+  }
+}

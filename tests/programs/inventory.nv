@@ -1,0 +1,24 @@
+# Reference Program 4: Inventory Management
+# Exercises maps, sets, membership (in), take comprehensions, lambdas, and deterministic parallel.* reductions.
+
+inventory = {
+    "apple": {"qty": 12, "price": 1.5},
+    "banana": {"qty": 4, "price": 0.75},
+    "mango": {"qty": 20, "price": 2.25}
+}
+
+featured = {"mango", "kiwi"}
+in_stock_featured = take item in featured if item in inventory
+print("Featured in stock:", in_stock_featured)
+
+values = take inventory[k]["qty"] * inventory[k]["price"] in inventory
+total_value = parallel.sum(values)
+max_value = parallel.max(values)
+high_stock_count = parallel.count(take inventory[k]["qty"] in inventory, (q) => q >= 10)
+
+print("Total value:", total_value)
+print("Max item value:", max_value)
+print("High stock items:", high_stock_count)
+
+low_items = filter(inventory.keys(), (k) => inventory[k]["qty"] < 10)
+print("Restock needed:", low_items)
